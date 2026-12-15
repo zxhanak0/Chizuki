@@ -988,6 +988,60 @@ async def on_voice_state_update(member, before, after):
 # LANCEMENT
 # ==========================================
 
+# ==========================================
+# ARRIVÉES ET DÉPARTS
+# ==========================================
+
+ARRIVAL_CHANNEL_ID = 1540031920015155240
+DEPARTURE_CHANNEL_ID = 1540032204652941322
+
+
+@bot.event
+async def on_member_join(member):
+
+    channel = member.guild.get_channel(ARRIVAL_CHANNEL_ID)
+
+    if channel is None:
+        return
+
+    embed = discord.Embed(
+        title="🌸 Bienvenue sur Chizuki !",
+        description=(
+            f"Bienvenue {member.mention} ! 💗\n\n"
+            "Nous sommes ravis de t'accueillir parmi nous !"
+        ),
+        color=COLOR
+    )
+
+    embed.set_thumbnail(url=member.display_avatar.url)
+    embed.set_footer(
+        text=f"Nous sommes maintenant {member.guild.member_count} membres !"
+    )
+
+    await channel.send(embed=embed)
+
+
+@bot.event
+async def on_member_remove(member):
+
+    channel = member.guild.get_channel(DEPARTURE_CHANNEL_ID)
+
+    if channel is None:
+        return
+
+    embed = discord.Embed(
+        title="🍂 Un membre nous quitte...",
+        description=(
+            f"**{member.name}** vient de quitter le serveur.\n\n"
+            "Nous espérons te revoir bientôt ! 💗"
+        ),
+        color=COLOR
+    )
+
+    embed.set_thumbnail(url=member.display_avatar.url)
+
+    await channel.send(embed=embed)
+
 bot.run(TOKEN)
 
 
