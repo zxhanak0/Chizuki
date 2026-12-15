@@ -1,0 +1,2 @@
+# Chizuki
+my discord server
