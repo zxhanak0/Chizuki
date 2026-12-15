@@ -248,7 +248,6 @@ async def on_message(message):
     await bot.process_commands(message)
 
 
-
 # ==========================================
 # COMMANDE HELP
 # ==========================================
@@ -282,6 +281,15 @@ async def help_command(interaction: discord.Interaction):
     )
 
     embed.add_field(
+        name="⚖️ Sanctions",
+        value=(
+            "`/demande-sanction` Envoyer une demande de sanction\n"
+            "`/sanctions` Consulter le dossier d'un membre"
+        ),
+        inline=False
+    )
+
+    embed.add_field(
         name="🔊 Vocaux",
         value="Rejoins `Créer ta voc` pour créer ton salon personnel.",
         inline=False
@@ -293,7 +301,6 @@ async def help_command(interaction: discord.Interaction):
         embed=embed,
         ephemeral=True
     )
-
 
 # ==========================================
 # COMMANDE PING
