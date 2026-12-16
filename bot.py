@@ -1805,6 +1805,213 @@ async def sanctions(
         ephemeral=True
     )
 
+# =====================================================
+# 千月 // CHIZUKI
+# PANNEAU INTERACTIF DES SANCTIONS
+# =====================================================
+
+# Seuls Owner, Prince et les administrateurs Discord
+# peuvent ouvrir le panneau complet.
+
+def has_sanction_panel_access(member):
+    if member.guild_permissions.administrator:
+        return True
+
+    return any(
+        role.id in {OWNER_ROLE_ID, BOYFRIEND_ROLE_ID}
+        for role in member.roles
+    )
+
+
+# ---------- AFFICHAGE DU DOSSIER ----------
+
+async def show_sanction_file(interaction, member):
+
+    cursor.execute("""
+        SELECT sanction_id, sanction_type, duration,
+               reason, moderator_id, created_at
+        FROM sanctions
+        WHERE guild_id = ? AND member_id = ?
+        ORDER BY sanction_id DESC
+        LIMIT 10
+    """, (interaction.guild.id, member.id))
+
+    results = cursor.fetchall()
+
+    embed = discord.Embed(
+        title="⚖️ DOSSIER DE SANCTIONS",
+        description=(
+            f"**Membre :** {member.mention}\n"
+            f"**Identifiant :** `{member.id}`"
+        ),
+        color=COLOR
+    )
+
+    embed.set_thumbnail(url=member.display_avatar.url)
+
+    if not results:
+        embed.add_field(
+            name="Historique",
+            value="Aucune sanction enregistrée.",
+            inline=False
+        )
+    else:
+        for sanction_id, sanction_type, duration, reason, moderator_id, created_at in results:
+            embed.add_field(
+                name=f"Sanction #{sanction_id} • {sanction_name(sanction_type)}",
+                value=(
+                    f"**Motif :** {reason}\n"
+                    f"**Durée :** {format_duration(duration)}\n"
+                    f"**Responsable :** <@{moderator_id}>\n"
+                    f"**Date :** <t:{created_at}:F>"
+                ),
+                inline=False
+            )
+
+    embed.set_footer(
+        text="千月 // CHIZUKI • Dossier confidentiel"
+    )
+
+    await interaction.response.send_message(
+        embed=embed,
+        ephemeral=True
+    )
+
+
+# ---------- RECHERCHE PAR IDENTIFIANT ----------
+
+class SanctionSearchModal(discord.ui.Modal):
+
+    def __init__(self):
+        super().__init__(title="Rechercher un membre")
+
+    member_id = discord.ui.TextInput(
+        label="Identifiant Discord du membre",
+        placeholder="Exemple : 123456789012345678",
+        max_length=20
+    )
+
+    async def on_submit(self, interaction):
+
+        try:
+            target_id = int(self.member_id.value.strip())
+
+            member = interaction.guild.get_member(target_id)
+
+            if member is None:
+                member = await interaction.guild.fetch_member(target_id)
+
+        except ValueError:
+            return await interaction.response.send_message(
+                "❌ Identifiant invalide.",
+                ephemeral=True
+            )
+
+        except discord.NotFound:
+            return await interaction.response.send_message(
+                "❌ Aucun membre trouvé avec cet identifiant.",
+                ephemeral=True
+            )
+
+        except discord.HTTPException:
+            return await interaction.response.send_message(
+                "❌ Impossible de rechercher ce membre.",
+                ephemeral=True
+            )
+
+        await show_sanction_file(interaction, member)
+
+
+# ---------- LISTE DES MEMBRES ----------
+
+class SanctionMemberSelect(discord.ui.UserSelect):
+
+    def __init__(self):
+        super().__init__(
+            placeholder="Sélectionner un membre...",
+            min_values=1,
+            max_values=1
+        )
+
+    async def callback(self, interaction):
+
+        member = self.values[0]
+
+        if not isinstance(member, discord.Member):
+            try:
+                member = await interaction.guild.fetch_member(member.id)
+            except discord.HTTPException:
+                return await interaction.response.send_message(
+                    "❌ Impossible de trouver ce membre.",
+                    ephemeral=True
+                )
+
+        await show_sanction_file(interaction, member)
+
+
+# ---------- PANNEAU PRINCIPAL ----------
+
+class SanctionPanelView(discord.ui.View):
+
+    def __init__(self):
+        super().__init__(timeout=180)
+
+        self.add_item(SanctionMemberSelect())
+
+    @discord.ui.button(
+        label="Rechercher membre avec ID",
+        emoji="🔍",
+        style=discord.ButtonStyle.primary,
+        custom_id="chizuki:search_member"
+    )
+    async def search_member(self, interaction, button):
+
+        if not has_sanction_panel_access(interaction.user):
+            return await interaction.response.send_message(
+                "❌ Tu n'as pas accès à ce panneau.",
+                ephemeral=True
+            )
+
+        await interaction.response.send_modal(
+            SanctionSearchModal()
+        )
+
+
+# ---------- COMMANDE DU PANNEAU ----------
+
+@bot.tree.command(
+    name="panel-sanctions",
+    description="Ouvrir le panneau de gestion des sanctions"
+)
+async def panel_sanctions(interaction: discord.Interaction):
+
+    if not has_sanction_panel_access(interaction.user):
+        return await interaction.response.send_message(
+            "❌ Tu n'as pas accès au panneau de sanctions.",
+            ephemeral=True
+        )
+
+    embed = discord.Embed(
+        title="🔨 Sanctions",
+        description=(
+            "**Panel responsable • La fiche s'ouvre en privé**\n\n"
+            "🔎 Recherche un membre par son ID\n"
+            "👤 Ou sélectionne-le dans la liste\n\n"
+            "Chaque sanction est journalisée et notifiée en DM."
+        ),
+        color=COLOR
+    )
+
+    embed.set_footer(
+        text="千月 // CHIZUKI • Gestion des sanctions"
+    )
+
+    await interaction.response.send_message(
+        embed=embed,
+        view=SanctionPanelView(),
+        ephemeral=True
+    )
+
 bot.run(TOKEN)
 
 
