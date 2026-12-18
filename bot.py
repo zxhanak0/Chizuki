@@ -1979,6 +1979,8 @@ class SanctionPanelView(discord.ui.View):
 
 # ---------- COMMANDE DU PANNEAU ----------
 
+SANCTION_BANNER_URL = "https://raw.githubusercontent.com/zxhanak0/Chizuki/main/sanction.png"
+
 @bot.tree.command(
     name="panel-sanctions",
     description="Ouvrir le panneau de gestion des sanctions"
@@ -2002,16 +2004,17 @@ async def panel_sanctions(interaction: discord.Interaction):
         color=COLOR
     )
 
-    embed.set_footer(
+       embed.set_footer(
         text="千月 // CHIZUKI • Gestion des sanctions"
     )
+
+    embed.set_image(url=SANCTION_BANNER_URL)
 
     await interaction.response.send_message(
         embed=embed,
         view=SanctionPanelView(),
         ephemeral=True
     )
-
 bot.run(TOKEN)
 
 
