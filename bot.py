@@ -1949,13 +1949,14 @@ class SanctionMemberSelect(discord.ui.UserSelect):
         await show_sanction_file(interaction, member)
 
 
-# ---------- PANNEAU PRINCIPAL ----------
+# ==================================================
+# PANNEAU PRINCIPAL DES SANCTIONS
+# ==================================================
 
 class SanctionPanelView(discord.ui.View):
 
     def __init__(self):
         super().__init__(timeout=180)
-
         self.add_item(SanctionMemberSelect())
 
     @discord.ui.button(
@@ -1977,9 +1978,16 @@ class SanctionPanelView(discord.ui.View):
         )
 
 
-# ---------- COMMANDE DU PANNEAU ----------
+# ==================================================
+# BANNIÈRE
+# ==================================================
 
 SANCTION_BANNER_URL = "https://raw.githubusercontent.com/zxhanak0/Chizuki/main/sanction.png"
+
+
+# ==================================================
+# COMMANDE /PANEL-SANCTIONS
+# ==================================================
 
 @bot.tree.command(
     name="panel-sanctions",
@@ -1994,17 +2002,23 @@ async def panel_sanctions(interaction: discord.Interaction):
         )
 
     embed = discord.Embed(
-        title="🔨 Sanctions",
+        title="🔨・GESTION DES SANCTIONS",
         description=(
-            "**Panel responsable • La fiche s'ouvre en privé**\n\n"
-            "🔎 Recherche un membre par son ID\n"
-            "👤 Ou sélectionne-le dans la liste\n\n"
-            "Chaque sanction est journalisée et notifiée en DM."
+            "Bienvenue dans le centre de gestion des sanctions de Chizuki.\n\n"
+            "━━━━━━━━━━━━━━━━━━━━\n\n"
+            "🔎 **Rechercher un membre**\n"
+            "Recherche un membre grâce à son identifiant Discord.\n\n"
+            "👤 **Sélectionner un membre**\n"
+            "Choisis directement un membre dans la liste.\n\n"
+            "📁 **Dossier confidentiel**\n"
+            "Consulte son historique de sanctions.\n\n"
+            "━━━━━━━━━━━━━━━━━━━━\n\n"
+            "🔒 Les dossiers sont visibles uniquement par le membre autorisé."
         ),
         color=COLOR
     )
 
-       embed.set_footer(
+    embed.set_footer(
         text="千月 // CHIZUKI • Gestion des sanctions"
     )
 
@@ -2015,6 +2029,7 @@ async def panel_sanctions(interaction: discord.Interaction):
         view=SanctionPanelView(),
         ephemeral=True
     )
+    
 bot.run(TOKEN)
 
 
