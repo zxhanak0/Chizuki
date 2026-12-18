@@ -106,20 +106,44 @@ async def on_ready():
     temp_channels.clear()
     temp_channels.update(dict(cursor.fetchall()))
 
-    # Enregistrement du panneau persistant
+    # Enregistrement des panneaux persistants
     if not persistent_view_registered:
         bot.add_view(VoicePanel())
+        bot.add_view(SanctionPanelView())
+        bot.add_view(SanctionReviewView())
+
         persistent_view_registered = True
+
+    # Récupération du panneau permanent des sanctions
+    cursor.execute("""
+        SELECT channel_id, message_id
+        FROM permanent_panels
+        WHERE panel_name = ?
+    """, ("sanctions",))
+
+    panel_data = cursor.fetchone()
+
+    if panel_data:
+        channel_id, message_id = panel_data
+        channel = bot.get_channel(channel_id)
+
+        if channel:
+            try:
+                await channel.fetch_message(message_id)
+                print("Panneau des sanctions récupéré.")
+            except discord.NotFound:
+                print("Ancien panneau introuvable.")
+            except discord.HTTPException as error:
+                print(f"Erreur récupération panneau : {error}")
 
     try:
         synced = await bot.tree.sync()
         print(f"{len(synced)} commandes synchronisées.")
         print(f"{len(temp_channels)} vocaux temporaires récupérés.")
+        print("Panneaux persistants enregistrés.")
+
     except Exception as error:
         print(f"Erreur de synchronisation : {error}")
-
-
-
 # ==========================================
 # SYSTEME XP & NIVEAUX
 # ==========================================
@@ -1184,11 +1208,10 @@ class SanctionReviewView(discord.ui.View):
 
     async def process_request(self, interaction, accepted):
 
-        # Seuls les administrateurs Discord peuvent décider.
-        if not is_administrator(interaction.user):
+        # Seuls les membres du staff peuvent décider.
+        if not has_staff_access(interaction.user):
             return await interaction.response.send_message(
-                "❌ Seuls les administrateurs peuvent traiter "
-                "les demandes de sanctions.",
+                "❌ Tu n'as pas accès à la gestion des demandes.",
                 ephemeral=True
             )
 
@@ -1565,11 +1588,6 @@ class SanctionReviewView(discord.ui.View):
 
         await self.process_request(interaction, False)
 
-
-# Enregistrement des boutons persistants.
-bot.add_view(SanctionReviewView())
-
-
 # =====================================================
 # COMMANDE : DEMANDE DE SANCTION
 # =====================================================
@@ -1930,10 +1948,17 @@ class SanctionMemberSelect(discord.ui.UserSelect):
         super().__init__(
             placeholder="Sélectionner un membre...",
             min_values=1,
-            max_values=1
+            max_values=1,
+            custom_id="chizuki:sanction_member_select"
         )
 
     async def callback(self, interaction):
+
+        if not has_sanction_panel_access(interaction.user):
+            return await interaction.response.send_message(
+                "❌ Tu n'as pas accès à ce panneau.",
+                ephemeral=True
+            )
 
         member = self.values[0]
 
@@ -1947,8 +1972,7 @@ class SanctionMemberSelect(discord.ui.UserSelect):
                 )
 
         await show_sanction_file(interaction, member)
-
-
+        
 # ==================================================
 # PANNEAU PRINCIPAL DES SANCTIONS
 # ==================================================
@@ -1956,7 +1980,7 @@ class SanctionMemberSelect(discord.ui.UserSelect):
 class SanctionPanelView(discord.ui.View):
 
     def __init__(self):
-        super().__init__(timeout=180)
+        super().__init__(timeout=None)
         self.add_item(SanctionMemberSelect())
 
     @discord.ui.button(
@@ -1977,7 +2001,6 @@ class SanctionPanelView(discord.ui.View):
             SanctionSearchModal()
         )
 
-
 # ==================================================
 # BANNIÈRE
 # ==================================================
@@ -1991,7 +2014,7 @@ SANCTION_BANNER_URL = "https://raw.githubusercontent.com/zxhanak0/Chizuki/main/s
 
 @bot.tree.command(
     name="panel-sanctions",
-    description="Ouvrir le panneau de gestion des sanctions"
+    description="Installer le panneau permanent des sanctions"
 )
 async def panel_sanctions(interaction: discord.Interaction):
 
@@ -2013,7 +2036,7 @@ async def panel_sanctions(interaction: discord.Interaction):
             "📁 **Dossier confidentiel**\n"
             "Consulte son historique de sanctions.\n\n"
             "━━━━━━━━━━━━━━━━━━━━\n\n"
-            "🔒 Les dossiers sont visibles uniquement par le membre autorisé."
+            "🔒 Les dossiers sont réservés au staff autorisé."
         ),
         color=COLOR
     )
@@ -2025,10 +2048,30 @@ async def panel_sanctions(interaction: discord.Interaction):
     embed.set_image(url=SANCTION_BANNER_URL)
 
     await interaction.response.send_message(
-        embed=embed,
-        view=SanctionPanelView(),
+        "✅ Panneau des sanctions installé !",
         ephemeral=True
     )
+
+    message = await interaction.channel.send(
+        embed=embed,
+        view=SanctionPanelView()
+    )
+
+    cursor.execute("""
+        CREATE TABLE IF NOT EXISTS permanent_panels (
+            panel_name TEXT PRIMARY KEY,
+            channel_id INTEGER NOT NULL,
+            message_id INTEGER NOT NULL
+        )
+    """)
+
+    cursor.execute("""
+        INSERT OR REPLACE INTO permanent_panels
+        (panel_name, channel_id, message_id)
+        VALUES (?, ?, ?)
+    """, ("sanctions", interaction.channel.id, message.id))
+
+    conn.commit()
     
 bot.run(TOKEN)
 
