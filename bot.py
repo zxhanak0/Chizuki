@@ -1870,22 +1870,53 @@ async def sanctions(
     )
 
 
+
+
 # =====================================================
-# PANNEAU INTERACTIF DES SANCTIONS
+# 千月 // CHIZUKI
+# PANNEAU COMPLET DES SANCTIONS
 # =====================================================
 
+# ---------- CONFIGURATION ----------
+
+SANCTION_BANNER_URL = (
+    "https://raw.githubusercontent.com/"
+    "zxhanak0/Chizuki/main/sanction.png"
+)
+
+
 def has_sanction_panel_access(member):
+    if not isinstance(member, discord.Member):
+        return False
 
     if member.guild_permissions.administrator:
         return True
 
     return any(
-        role.id in {OWNER_ROLE_ID, BOYFRIEND_ROLE_ID}
+        role.id in STAFF_ROLE_IDS
         for role in member.roles
     )
 
 
-# ---------- AFFICHAGE DU DOSSIER ----------
+# ---------- NOTES CONFIDENTIELLES ----------
+
+cursor.execute("""
+CREATE TABLE IF NOT EXISTS sanction_notes (
+    note_id INTEGER PRIMARY KEY AUTOINCREMENT,
+    guild_id INTEGER NOT NULL,
+    member_id INTEGER NOT NULL,
+    moderator_id INTEGER NOT NULL,
+    note TEXT NOT NULL,
+    created_at INTEGER NOT NULL
+)
+""")
+
+db.commit()
+
+
+# =====================================================
+# CREATION DE LA FICHE MEMBRE
+# =====================================================
 
 async def show_sanction_file(interaction, member):
 
@@ -1895,47 +1926,94 @@ async def show_sanction_file(interaction, member):
             ephemeral=True
         )
 
+    if not has_sanction_panel_access(interaction.user):
+        return await interaction.response.send_message(
+            "❌ Tu n'as pas accès à ce dossier.",
+            ephemeral=True
+        )
+
+    guild = interaction.guild
+
+    cursor.execute("""
+        SELECT COUNT(*)
+        FROM sanctions
+        WHERE guild_id = ? AND member_id = ?
+    """, (guild.id, member.id))
+
+    sanction_count = cursor.fetchone()[0]
+
+    cursor.execute("""
+        SELECT COUNT(*)
+        FROM sanction_requests
+        WHERE guild_id = ?
+        AND member_id = ?
+        AND status = 'pending'
+    """, (guild.id, member.id))
+
+    pending_count = cursor.fetchone()[0]
+
     cursor.execute("""
         SELECT sanction_id, sanction_type, duration,
                reason, moderator_id, created_at
         FROM sanctions
         WHERE guild_id = ? AND member_id = ?
         ORDER BY sanction_id DESC
-        LIMIT 10
-    """, (interaction.guild.id, member.id))
+        LIMIT 5
+    """, (guild.id, member.id))
 
     results = cursor.fetchall()
 
     embed = discord.Embed(
-        title="⚖️ DOSSIER DE SANCTIONS",
+        title="⚖️ DOSSIER DE SANCTION",
         description=(
             f"**Membre :** {member.mention}\n"
-            f"**Identifiant :** `{member.id}`"
+            f"**Identifiant :** `{member.id}`\n\n"
+            f"**Compte créé :** "
+            f"<t:{int(member.created_at.timestamp())}:D>\n"
+            f"**Arrivée sur le serveur :** "
+            f"{f'<t:{int(member.joined_at.timestamp())}:D>' if member.joined_at else 'Inconnue'}"
         ),
         color=COLOR
     )
 
     embed.set_thumbnail(url=member.display_avatar.url)
+    embed.set_image(url=SANCTION_BANNER_URL)
+
+    embed.add_field(
+        name="⚠️ Sanctions",
+        value=f"**{sanction_count}**",
+        inline=True
+    )
+
+    embed.add_field(
+        name="📨 Demandes en attente",
+        value=f"**{pending_count}**",
+        inline=True
+    )
 
     if not results:
         embed.add_field(
-            name="Historique",
+            name="📁 Historique",
             value="Aucune sanction enregistrée.",
             inline=False
         )
-
     else:
+        history = []
+
         for sanction_id, sanction_type, duration, reason, moderator_id, created_at in results:
-            embed.add_field(
-                name=f"Sanction #{sanction_id} • {sanction_name(sanction_type)}",
-                value=(
-                    f"**Motif :** {reason}\n"
-                    f"**Durée :** {format_duration(duration)}\n"
-                    f"**Responsable :** <@{moderator_id}>\n"
-                    f"**Date :** <t:{created_at}:F>"
-                ),
-                inline=False
+            history.append(
+                f"**#{sanction_id} · {sanction_name(sanction_type)}**\n"
+                f"Motif : {reason[:150]}\n"
+                f"Durée : {format_duration(duration)}\n"
+                f"Responsable : <@{moderator_id}>\n"
+                f"Date : <t:{created_at}:d>"
             )
+
+        embed.add_field(
+            name="📁 Dernières sanctions",
+            value="\n\n".join(history),
+            inline=False
+        )
 
     embed.set_footer(
         text="千月 // CHIZUKI • Dossier confidentiel"
@@ -1943,54 +2021,516 @@ async def show_sanction_file(interaction, member):
 
     await interaction.response.send_message(
         embed=embed,
+        view=SanctionFileView(member.id),
         ephemeral=True
     )
 
 
-# ---------- RECHERCHE PAR IDENTIFIANT ----------
+# =====================================================
+# MODALE DES SANCTIONS DIRECTES
+# =====================================================
 
-class SanctionSearchModal(discord.ui.Modal):
+class SanctionActionModal(discord.ui.Modal):
 
-    def __init__(self):
-        super().__init__(title="Rechercher un membre")
-
-    member_id = discord.ui.TextInput(
-        label="Identifiant Discord du membre",
-        placeholder="Exemple : 123456789012345678",
-        max_length=20
+    reason = discord.ui.TextInput(
+        label="Motif de la sanction",
+        placeholder="Explique la raison de cette action...",
+        style=discord.TextStyle.paragraph,
+        max_length=400
     )
+
+    duration = discord.ui.TextInput(
+        label="Durée du mute en minutes",
+        placeholder="Exemple : 60",
+        required=False,
+        max_length=6
+    )
+
+    def __init__(self, member_id, action):
+        super().__init__(title="Gestion des sanctions")
+        self.member_id = member_id
+        self.action = action
 
     async def on_submit(self, interaction):
 
         if not has_sanction_panel_access(interaction.user):
             return await interaction.response.send_message(
-                "❌ Tu n'as pas accès à ce panneau.",
+                "❌ Accès refusé.",
+                ephemeral=True
+            )
+
+        guild = interaction.guild
+
+        if guild is None:
+            return await interaction.response.send_message(
+                "Action impossible en message privé.",
+                ephemeral=True
+            )
+
+        member = guild.get_member(self.member_id)
+
+        if member is None:
+            return await interaction.response.send_message(
+                "❌ Ce membre n'est plus sur le serveur.",
+                ephemeral=True
+            )
+
+        reason = self.reason.value.strip()
+
+        if not reason:
+            return await interaction.response.send_message(
+                "❌ Le motif est obligatoire.",
+                ephemeral=True
+            )
+
+        if member.id == guild.owner_id or member.bot:
+            return await interaction.response.send_message(
+                "❌ Ce membre ne peut pas être sanctionné.",
+                ephemeral=True
+            )
+
+        duration = 0
+
+        if self.action == "timeout":
+            try:
+                duration = int(self.duration.value)
+
+                if duration < 1 or duration > 40320:
+                    raise ValueError
+
+            except (ValueError, TypeError):
+                return await interaction.response.send_message(
+                    "❌ Entre une durée entre 1 et 40320 minutes.",
+                    ephemeral=True
+                )
+
+        await interaction.response.defer(ephemeral=True)
+
+        try:
+            if self.action == "warn":
+                pass
+
+            elif self.action == "timeout":
+                await member.timeout(
+                    datetime.timedelta(minutes=duration),
+                    reason=reason
+                )
+
+            elif self.action == "kick":
+                await member.kick(reason=reason)
+
+            elif self.action == "ban":
+                await guild.ban(
+                    member,
+                    reason=reason,
+                    delete_message_seconds=0
+                )
+
+            else:
+                return await interaction.followup.send(
+                    "Action inconnue.",
+                    ephemeral=True
+                )
+
+        except discord.Forbidden:
+            return await interaction.followup.send(
+                "❌ Chizuki n'a pas les permissions nécessaires. "
+                "Vérifie la hiérarchie des rôles.",
+                ephemeral=True
+            )
+
+        except discord.HTTPException as error:
+            print(f"[SANCTIONS] Erreur : {error}")
+
+            return await interaction.followup.send(
+                "❌ Impossible d'appliquer cette sanction.",
+                ephemeral=True
+            )
+
+        now = int(datetime.datetime.now().timestamp())
+
+        cursor.execute("""
+            INSERT INTO sanction_requests (
+                guild_id, requester_id, member_id,
+                sanction_type, duration, reason,
+                status, reviewer_id, created_at, processed_at
+            )
+            VALUES (?, ?, ?, ?, ?, ?, 'accepted', ?, ?, ?)
+        """, (
+            guild.id,
+            interaction.user.id,
+            member.id,
+            self.action,
+            duration,
+            reason,
+            interaction.user.id,
+            now,
+            now
+        ))
+
+        request_id = cursor.lastrowid
+
+        cursor.execute("""
+            INSERT INTO sanctions (
+                request_id, guild_id, member_id,
+                moderator_id, sanction_type,
+                duration, reason, created_at
+            )
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+        """, (
+            request_id,
+            guild.id,
+            member.id,
+            interaction.user.id,
+            self.action,
+            duration,
+            reason,
+            now
+        ))
+
+        sanction_id = cursor.lastrowid
+        db.commit()
+
+        # Notification privée
+        try:
+            dm_embed = discord.Embed(
+                title="千月 // Notification de sanction",
+                description=(
+                    f"Une sanction a été appliquée sur "
+                    f"**{guild.name}**."
+                ),
+                color=COLOR
+            )
+
+            dm_embed.add_field(
+                name="Sanction",
+                value=sanction_name(self.action),
+                inline=True
+            )
+
+            dm_embed.add_field(
+                name="Durée",
+                value=format_duration(duration),
+                inline=True
+            )
+
+            dm_embed.add_field(
+                name="Motif",
+                value=reason,
+                inline=False
+            )
+
+            dm_embed.set_footer(
+                text=f"Dossier de sanction #{sanction_id}"
+            )
+
+            await member.send(embed=dm_embed)
+
+        except discord.Forbidden:
+            print("[SANCTIONS] DM impossible.")
+
+        # Journalisation
+        log_embed = discord.Embed(
+            title=f"🔨 Sanction appliquée • #{sanction_id}",
+            color=COLOR
+        )
+
+        log_embed.add_field(
+            name="Membre",
+            value=f"{member.mention} (`{member.id}`)",
+            inline=False
+        )
+
+        log_embed.add_field(
+            name="Responsable",
+            value=interaction.user.mention,
+            inline=True
+        )
+
+        log_embed.add_field(
+            name="Sanction",
+            value=sanction_name(self.action),
+            inline=True
+        )
+
+        log_embed.add_field(
+            name="Motif",
+            value=reason,
+            inline=False
+        )
+
+        await send_sanction_log(guild, log_embed)
+
+        await interaction.followup.send(
+            f"✅ Sanction appliquée. Dossier **#{sanction_id}**.",
+            ephemeral=True
+        )
+
+
+# =====================================================
+# MODALE DES NOTES
+# =====================================================
+
+class SanctionNoteModal(discord.ui.Modal):
+
+    note = discord.ui.TextInput(
+        label="Note confidentielle",
+        placeholder="Écris une note concernant ce membre...",
+        style=discord.TextStyle.paragraph,
+        max_length=1000
+    )
+
+    def __init__(self, member_id):
+        super().__init__(title="Ajouter une note")
+        self.member_id = member_id
+
+    async def on_submit(self, interaction):
+
+        if not has_sanction_panel_access(interaction.user):
+            return await interaction.response.send_message(
+                "❌ Accès refusé.",
                 ephemeral=True
             )
 
         if interaction.guild is None:
             return await interaction.response.send_message(
-                "Cette action doit être effectuée sur le serveur.",
+                "Action impossible en message privé.",
+                ephemeral=True
+            )
+
+        note = self.note.value.strip()
+
+        if not note:
+            return await interaction.response.send_message(
+                "❌ La note ne peut pas être vide.",
+                ephemeral=True
+            )
+
+        now = int(datetime.datetime.now().timestamp())
+
+        cursor.execute("""
+            INSERT INTO sanction_notes (
+                guild_id, member_id, moderator_id,
+                note, created_at
+            )
+            VALUES (?, ?, ?, ?, ?)
+        """, (
+            interaction.guild.id,
+            self.member_id,
+            interaction.user.id,
+            note,
+            now
+        ))
+
+        db.commit()
+
+        await interaction.response.send_message(
+            "📝 Note confidentielle enregistrée.",
+            ephemeral=True
+        )
+
+
+# =====================================================
+# MENU PLUS D'ACTIONS
+# =====================================================
+
+class SanctionMoreActions(discord.ui.Select):
+
+    def __init__(self, member_id):
+        self.member_id = member_id
+
+        options = [
+            discord.SelectOption(
+                label="Expulser le membre",
+                value="kick",
+                emoji="👢"
+            ),
+            discord.SelectOption(
+                label="Consulter les notes",
+                value="notes",
+                emoji="📝"
+            )
+        ]
+
+        super().__init__(
+            placeholder="Plus d'actions...",
+            min_values=1,
+            max_values=1,
+            options=options,
+            row=1
+        )
+
+    async def callback(self, interaction):
+
+        if not has_sanction_panel_access(interaction.user):
+            return await interaction.response.send_message(
+                "❌ Accès refusé.",
+                ephemeral=True
+            )
+
+        action = self.values[0]
+
+        if action == "kick":
+            return await interaction.response.send_modal(
+                SanctionActionModal(self.member_id, "kick")
+            )
+
+        if action == "notes":
+
+            cursor.execute("""
+                SELECT note, moderator_id, created_at
+                FROM sanction_notes
+                WHERE guild_id = ? AND member_id = ?
+                ORDER BY note_id DESC
+                LIMIT 10
+            """, (
+                interaction.guild.id,
+                self.member_id
+            ))
+
+            results = cursor.fetchall()
+
+            embed = discord.Embed(
+                title="📝 NOTES CONFIDENTIELLES",
+                color=COLOR
+            )
+
+            if not results:
+                embed.description = "Aucune note enregistrée."
+            else:
+                for note, moderator_id, created_at in results:
+                    embed.add_field(
+                        name=f"Note • <@{moderator_id}>",
+                        value=(
+                            f"{note[:900]}\n"
+                            f"<t:{created_at}:F>"
+                        ),
+                        inline=False
+                    )
+
+            await interaction.response.send_message(
+                embed=embed,
+                ephemeral=True
+            )
+
+
+# =====================================================
+# BOUTONS DU DOSSIER MEMBRE
+# =====================================================
+
+class SanctionFileView(discord.ui.View):
+
+    def __init__(self, member_id):
+        super().__init__(timeout=300)
+        self.member_id = member_id
+        self.add_item(SanctionMoreActions(member_id))
+
+    async def action_check(self, interaction):
+
+        if not has_sanction_panel_access(interaction.user):
+            await interaction.response.send_message(
+                "❌ Tu n'as pas accès à ce dossier.",
+                ephemeral=True
+            )
+            return False
+
+        return True
+
+    @discord.ui.button(
+        label="Warn",
+        emoji="⚠️",
+        style=discord.ButtonStyle.primary,
+        row=0
+    )
+    async def warn(self, interaction, button):
+        if await self.action_check(interaction):
+            await interaction.response.send_modal(
+                SanctionActionModal(self.member_id, "warn")
+            )
+
+    @discord.ui.button(
+        label="Mute",
+        emoji="🔇",
+        style=discord.ButtonStyle.primary,
+        row=0
+    )
+    async def mute(self, interaction, button):
+        if await self.action_check(interaction):
+            await interaction.response.send_modal(
+                SanctionActionModal(self.member_id, "timeout")
+            )
+
+    @discord.ui.button(
+        label="Ban",
+        emoji="🔨",
+        style=discord.ButtonStyle.danger,
+        row=0
+    )
+    async def ban(self, interaction, button):
+        if await self.action_check(interaction):
+            await interaction.response.send_modal(
+                SanctionActionModal(self.member_id, "ban")
+            )
+
+    @discord.ui.button(
+        label="Note",
+        emoji="📝",
+        style=discord.ButtonStyle.secondary,
+        row=0
+    )
+    async def note(self, interaction, button):
+        if await self.action_check(interaction):
+            await interaction.response.send_modal(
+                SanctionNoteModal(self.member_id)
+            )
+
+
+# =====================================================
+# RECHERCHE PAR IDENTIFIANT
+# =====================================================
+
+class SanctionSearchModal(discord.ui.Modal):
+
+    member_id = discord.ui.TextInput(
+        label="Identifiant Discord du membre",
+        placeholder="123456789012345678",
+        max_length=20
+    )
+
+    def __init__(self):
+        super().__init__(title="Rechercher un membre")
+
+    async def on_submit(self, interaction):
+
+        if not has_sanction_panel_access(interaction.user):
+            return await interaction.response.send_message(
+                "❌ Accès refusé.",
+                ephemeral=True
+            )
+
+        if interaction.guild is None:
+            return await interaction.response.send_message(
+                "Action impossible en message privé.",
                 ephemeral=True
             )
 
         try:
             target_id = int(self.member_id.value.strip())
-
-            member = interaction.guild.get_member(target_id)
-
-            if member is None:
-                member = await interaction.guild.fetch_member(target_id)
-
         except ValueError:
             return await interaction.response.send_message(
                 "❌ Identifiant invalide.",
                 ephemeral=True
             )
 
+        try:
+            member = interaction.guild.get_member(target_id)
+
+            if member is None:
+                member = await interaction.guild.fetch_member(target_id)
+
         except discord.NotFound:
             return await interaction.response.send_message(
-                "❌ Aucun membre trouvé avec cet identifiant.",
+                "❌ Aucun membre trouvé.",
                 ephemeral=True
             )
 
@@ -2003,7 +2543,9 @@ class SanctionSearchModal(discord.ui.Modal):
         await show_sanction_file(interaction, member)
 
 
-# ---------- LISTE DES MEMBRES ----------
+# =====================================================
+# SELECTION D'UN MEMBRE
+# =====================================================
 
 class SanctionMemberSelect(discord.ui.UserSelect):
 
@@ -2019,33 +2561,23 @@ class SanctionMemberSelect(discord.ui.UserSelect):
 
         if not has_sanction_panel_access(interaction.user):
             return await interaction.response.send_message(
-                "❌ Tu n'as pas accès à ce panneau.",
-                ephemeral=True
-            )
-
-        if interaction.guild is None:
-            return await interaction.response.send_message(
-                "Cette action doit être effectuée sur le serveur.",
+                "❌ Accès refusé.",
                 ephemeral=True
             )
 
         member = self.values[0]
 
         if not isinstance(member, discord.Member):
-            try:
-                member = await interaction.guild.fetch_member(member.id)
-
-            except discord.HTTPException:
-                return await interaction.response.send_message(
-                    "❌ Impossible de trouver ce membre.",
-                    ephemeral=True
-                )
+            return await interaction.response.send_message(
+                "❌ Membre introuvable sur le serveur.",
+                ephemeral=True
+            )
 
         await show_sanction_file(interaction, member)
 
 
 # =====================================================
-# PANNEAU PRINCIPAL DES SANCTIONS
+# PANNEAU PRINCIPAL
 # =====================================================
 
 class SanctionPanelView(discord.ui.View):
@@ -2071,30 +2603,6 @@ class SanctionPanelView(discord.ui.View):
         await interaction.response.send_modal(
             SanctionSearchModal()
         )
-
-
-# =====================================================
-# BANNIÈRE
-# =====================================================
-
-SANCTION_BANNER_URL = (
-    "https://raw.githubusercontent.com/zxhanak0/Chizuki/main/sanction.png"
-)
-
-
-# =====================================================
-# TABLE DES PANNEAUX PERMANENTS
-# =====================================================
-
-cursor.execute("""
-CREATE TABLE IF NOT EXISTS permanent_panels (
-    panel_name TEXT PRIMARY KEY,
-    channel_id INTEGER NOT NULL,
-    message_id INTEGER NOT NULL
-)
-""")
-
-db.commit()
 
 
 # =====================================================
@@ -2129,7 +2637,7 @@ async def panel_sanctions(interaction: discord.Interaction):
             "👤 **Sélectionner un membre**\n"
             "Choisis directement un membre dans la liste.\n\n"
             "📁 **Dossier confidentiel**\n"
-            "Consulte son historique de sanctions.\n\n"
+            "Consulte son historique et ses informations.\n\n"
             "━━━━━━━━━━━━━━━━━━━━\n\n"
             "🔒 Les dossiers sont réservés au staff autorisé."
         ),
@@ -2142,23 +2650,53 @@ async def panel_sanctions(interaction: discord.Interaction):
 
     embed.set_image(url=SANCTION_BANNER_URL)
 
-    await interaction.response.send_message(
-        "✅ Panneau des sanctions installé !",
-        ephemeral=True
-    )
+    await interaction.response.defer(ephemeral=True)
 
-    message = await interaction.channel.send(
-        embed=embed,
-        view=SanctionPanelView()
-    )
+    cursor.execute("""
+        SELECT channel_id, message_id
+        FROM permanent_panels
+        WHERE panel_name = ?
+    """, ("sanctions",))
+
+    panel_data = cursor.fetchone()
+    message = None
+
+    if panel_data and panel_data[0] == interaction.channel.id:
+        try:
+            message = await interaction.channel.fetch_message(
+                panel_data[1]
+            )
+
+            await message.edit(
+                embed=embed,
+                view=SanctionPanelView()
+            )
+
+        except discord.NotFound:
+            message = None
+
+    if message is None:
+        message = await interaction.channel.send(
+            embed=embed,
+            view=SanctionPanelView()
+        )
 
     cursor.execute("""
         INSERT OR REPLACE INTO permanent_panels
         (panel_name, channel_id, message_id)
         VALUES (?, ?, ?)
-    """, ("sanctions", interaction.channel.id, message.id))
+    """, (
+        "sanctions",
+        interaction.channel.id,
+        message.id
+    ))
 
     db.commit()
+
+    await interaction.followup.send(
+        "✅ Le panneau des sanctions est installé ou actualisé.",
+        ephemeral=True
+    )
 
 
 # =====================================================
