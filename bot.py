@@ -1,4 +1,3 @@
-
 import discord
 from discord.ext import commands
 from discord import app_commands
@@ -6,6 +5,7 @@ import sqlite3
 import os
 import random
 import asyncio
+import datetime
 
 # ==========================================
 # 千月 // CHIZUKI
@@ -46,10 +46,106 @@ CREATE TABLE IF NOT EXISTS temp_voice_channels (
 )
 """)
 
+cursor.execute("""
+CREATE TABLE IF NOT EXISTS permanent_panels (
+    panel_name TEXT PRIMARY KEY,
+    channel_id INTEGER NOT NULL,
+    message_id INTEGER NOT NULL
+)
+""")
+
+cursor.execute("""
+CREATE TABLE IF NOT EXISTS sanction_requests (
+    request_id INTEGER PRIMARY KEY AUTOINCREMENT,
+    guild_id INTEGER NOT NULL,
+    requester_id INTEGER NOT NULL,
+    member_id INTEGER NOT NULL,
+    sanction_type TEXT NOT NULL,
+    duration INTEGER DEFAULT 0,
+    reason TEXT NOT NULL,
+    status TEXT DEFAULT 'pending',
+    message_id INTEGER,
+    reviewer_id INTEGER,
+    created_at INTEGER NOT NULL,
+    processed_at INTEGER
+)
+""")
+
+cursor.execute("""
+CREATE TABLE IF NOT EXISTS sanctions (
+    sanction_id INTEGER PRIMARY KEY AUTOINCREMENT,
+    request_id INTEGER NOT NULL,
+    guild_id INTEGER NOT NULL,
+    member_id INTEGER NOT NULL,
+    moderator_id INTEGER NOT NULL,
+    sanction_type TEXT NOT NULL,
+    duration INTEGER DEFAULT 0,
+    reason TEXT NOT NULL,
+    created_at INTEGER NOT NULL,
+    active INTEGER DEFAULT 1
+)
+""")
+
 db.commit()
 
 temp_channels = {}
+mute_tasks = {}
 persistent_view_registered = False
+
+# Configuration XP
+LEVEL_CHANNEL_ID = None
+LEVEL_ROLES = {}
+
+# Configuration AFK
+AFK_CHANNEL_ID = 1540043687332028486
+AFK_MUTE_DELAY = 600
+
+# Identifiants des rôles
+OWNER_ROLE_ID = 1524042781377691748
+BOYFRIEND_ROLE_ID = 1529882190509379705
+MODERATOR_ROLE_ID = 1530255238366494832
+
+STAFF_ROLE_IDS = {
+    OWNER_ROLE_ID,
+    BOYFRIEND_ROLE_ID,
+    MODERATOR_ROLE_ID
+}
+
+# Salons des sanctions
+SANCTION_CHANNEL_ID = 1572625953505550376
+SANCTION_REQUEST_CHANNEL_ID = 1582158064793030766
+
+SANCTION_BANNER_URL = (
+    "https://raw.githubusercontent.com/"
+    "zxhanak0/Chizuki/main/sanction.png"
+)
+
+
+def has_staff_access(member):
+    if not isinstance(member, discord.Member):
+        return False
+
+    if member.guild_permissions.administrator:
+        return True
+
+    return any(role.id in STAFF_ROLE_IDS for role in member.roles)
+
+
+def has_sanction_panel_access(member):
+    if not isinstance(member, discord.Member):
+        return False
+
+    if member.guild_permissions.administrator:
+        return True
+
+    return any(
+        role.id in {
+            OWNER_ROLE_ID,
+            BOYFRIEND_ROLE_ID,
+            MODERATOR_ROLE_ID
+        }
+        for role in member.roles
+    )
 
 
 def get_profile(user_id):
@@ -87,6 +183,51 @@ bot = commands.Bot(
 
 
 # ==========================================
+# OUTILS DES SANCTIONS
+# ==========================================
+
+def sanction_name(sanction_type):
+    names = {
+        "warn": "Avertissement",
+        "timeout": "Mute / Timeout",
+        "kick": "Expulsion",
+        "ban": "Bannissement"
+    }
+
+    return names.get(sanction_type, "Inconnue")
+
+
+def format_duration(minutes):
+    if not minutes:
+        return "Aucune durée"
+
+    if minutes < 60:
+        return f"{minutes} minute(s)"
+
+    hours, remaining = divmod(minutes, 60)
+
+    if remaining == 0:
+        return f"{hours} heure(s)"
+
+    return f"{hours} heure(s) et {remaining} minute(s)"
+
+
+async def send_sanction_log(guild, embed):
+    channel = guild.get_channel(SANCTION_CHANNEL_ID)
+
+    if channel is None:
+        print("[SANCTIONS] Salon des logs introuvable.")
+        return
+
+    try:
+        await channel.send(embed=embed)
+    except discord.Forbidden:
+        print("[SANCTIONS] Permission manquante pour les logs.")
+    except discord.HTTPException as error:
+        print(f"[SANCTIONS] Erreur d'envoi du log : {error}")
+
+
+# ==========================================
 # DEMARRAGE
 # ==========================================
 
@@ -98,7 +239,6 @@ async def on_ready():
     print(f"千月 // Chizuki connectée : {bot.user}")
     print("--------------------------------")
 
-    # Récupération des vocaux après redémarrage
     cursor.execute(
         "SELECT channel_id, owner_id FROM temp_voice_channels"
     )
@@ -106,7 +246,6 @@ async def on_ready():
     temp_channels.clear()
     temp_channels.update(dict(cursor.fetchall()))
 
-    # Enregistrement des panneaux persistants
     if not persistent_view_registered:
         bot.add_view(VoicePanel())
         bot.add_view(SanctionPanelView())
@@ -114,7 +253,6 @@ async def on_ready():
 
         persistent_view_registered = True
 
-    # Récupération du panneau permanent des sanctions
     cursor.execute("""
         SELECT channel_id, message_id
         FROM permanent_panels
@@ -144,6 +282,8 @@ async def on_ready():
 
     except Exception as error:
         print(f"Erreur de synchronisation : {error}")
+
+
 # ==========================================
 # SYSTEME XP & NIVEAUX
 # ==========================================
@@ -151,36 +291,26 @@ async def on_ready():
 @bot.event
 async def on_message(message):
 
-    # Ignorer les bots et les messages privés
     if message.author.bot or message.guild is None:
         return
 
     user_id = message.author.id
 
-    # Récupération du profil
     xp, level, messages = get_profile(user_id)
 
-    # Gain d'XP aléatoire
     xp += random.randint(5, 15)
     messages += 1
 
-    # Salon des annonces de niveaux
-    level_channel = message.guild.get_channel(
-        LEVEL_CHANNEL_ID
+    level_channel = (
+        message.guild.get_channel(LEVEL_CHANNEL_ID)
+        if LEVEL_CHANNEL_ID
+        else None
     )
-
-    # ==========================================
-    # GESTION DES PASSAGES DE NIVEAUX
-    # ==========================================
 
     while xp >= level * 100:
 
         xp -= level * 100
         level += 1
-
-        # ======================================
-        # ATTRIBUTION DES ROLES SPECIAUX
-        # ======================================
 
         reward_role = None
 
@@ -197,26 +327,11 @@ async def on_message(message):
                         reason=f"Récompense du niveau {level}"
                     )
 
-                    print(
-                        f"[XP] {message.author} a obtenu "
-                        f"le rôle {reward_role.name}."
-                    )
-
                 except discord.Forbidden:
-                    print(
-                        "[XP] Impossible d'attribuer le rôle. "
-                        "Vérifie les permissions et la hiérarchie."
-                    )
+                    print("[XP] Impossible d'attribuer le rôle.")
 
                 except discord.HTTPException as error:
                     print(f"[XP] Erreur de rôle : {error}")
-
-            else:
-                print(f"[XP] Rôle introuvable : {role_id}")
-
-        # ======================================
-        # ANNONCE DU NOUVEAU NIVEAU
-        # ======================================
 
         if level_channel:
 
@@ -234,9 +349,7 @@ async def on_message(message):
                 url=message.author.display_avatar.url
             )
 
-            # Afficher la récompense obtenue
             if reward_role:
-
                 embed.add_field(
                     name="🎁 Récompense débloquée",
                     value=f"Tu obtiens le rôle {reward_role.mention} !",
@@ -249,16 +362,10 @@ async def on_message(message):
 
             try:
                 await level_channel.send(embed=embed)
-
             except discord.Forbidden:
                 print("[XP] Impossible d'envoyer l'annonce.")
-
             except discord.HTTPException as error:
                 print(f"[XP] Erreur d'annonce : {error}")
-
-    # ==========================================
-    # SAUVEGARDE DES DONNEES
-    # ==========================================
 
     cursor.execute("""
         UPDATE profiles
@@ -268,7 +375,6 @@ async def on_message(message):
 
     db.commit()
 
-    # Conservation des commandes du bot
     await bot.process_commands(message)
 
 
@@ -325,6 +431,7 @@ async def help_command(interaction: discord.Interaction):
         embed=embed,
         ephemeral=True
     )
+
 
 # ==========================================
 # COMMANDE PING
@@ -476,7 +583,6 @@ async def addxp_error(interaction, error):
 
     if isinstance(error, app_commands.MissingPermissions):
         message = "❌ Tu n'as pas la permission d'utiliser cette commande."
-
     else:
         message = "Une erreur est survenue."
 
@@ -487,7 +593,6 @@ async def addxp_error(interaction, error):
             message,
             ephemeral=True
         )
-
 
 # ==========================================
 # MODALES DES VOCAUX
@@ -737,27 +842,17 @@ class VoicePanel(discord.ui.View):
             return
 
         channel = interaction.channel
-        everyone = interaction.guild.default_role
 
-        overwrite = channel.overwrites_for(everyone)
+        overwrite = channel.overwrites_for(interaction.guild.default_role)
         overwrite.connect = False
 
         await channel.set_permissions(
-            everyone,
+            interaction.guild.default_role,
             overwrite=overwrite
         )
 
-        owner = interaction.user
-        owner_overwrite = channel.overwrites_for(owner)
-        owner_overwrite.connect = True
-
-        await channel.set_permissions(
-            owner,
-            overwrite=owner_overwrite
-        )
-
         await interaction.response.send_message(
-            "🔒 Vocal verrouillé !",
+            "🔒 Vocal verrouillé.",
             ephemeral=True
         )
 
@@ -773,148 +868,79 @@ class VoicePanel(discord.ui.View):
             return
 
         channel = interaction.channel
-        everyone = interaction.guild.default_role
 
-        overwrite = channel.overwrites_for(everyone)
+        overwrite = channel.overwrites_for(interaction.guild.default_role)
         overwrite.connect = None
 
-        if overwrite.is_empty():
-            await channel.set_permissions(everyone, overwrite=None)
-        else:
-            await channel.set_permissions(
-                everyone,
-                overwrite=overwrite
-            )
-
-        owner_overwrite = channel.overwrites_for(interaction.user)
-        owner_overwrite.connect = None
-
-        if owner_overwrite.is_empty():
-            await channel.set_permissions(
-                interaction.user,
-                overwrite=None
-            )
-        else:
-            await channel.set_permissions(
-                interaction.user,
-                overwrite=owner_overwrite
-            )
+        await channel.set_permissions(
+            interaction.guild.default_role,
+            overwrite=overwrite
+        )
 
         await interaction.response.send_message(
-            "🔓 Vocal déverrouillé !",
+            "🔓 Vocal déverrouillé.",
             ephemeral=True
         )
 
 
 # ==========================================
-# CREATION AUTOMATIQUE DES VOCAUX + AFK
+# CREATION DES VOCAUX TEMPORAIRES
 # ==========================================
-
-async def move_to_afk(member):
-    current_task = asyncio.current_task()
-
-    try:
-        await asyncio.sleep(AFK_MUTE_DELAY)
-
-        # Vérifie que le membre est toujours dans un vocal
-        # et qu'il est toujours en mute personnel.
-        if not member.voice or not member.voice.self_mute:
-            return
-
-        # Ne pas déplacer quelqu'un déjà dans le salon AFK.
-        if member.voice.channel.id == AFK_CHANNEL_ID:
-            return
-
-        afk_channel = member.guild.get_channel(AFK_CHANNEL_ID)
-
-        if not isinstance(afk_channel, discord.VoiceChannel):
-            print("Erreur : salon AFK introuvable.")
-            return
-
-        # Retire le timer avant le déplacement.
-        if mute_tasks.get(member.id) is current_task:
-            mute_tasks.pop(member.id, None)
-
-        await member.move_to(
-            afk_channel,
-            reason="Mute personnel depuis plus de 10 minutes"
-        )
-
-        print(f"{member} déplacé dans le salon AFK.")
-
-    except asyncio.CancelledError:
-        pass
-
-    except discord.Forbidden:
-        print("Chizuki n'a pas la permission de déplacer ce membre.")
-
-    except discord.HTTPException as error:
-        print(f"Erreur AFK : {error}")
-
-    finally:
-        if mute_tasks.get(member.id) is current_task:
-            mute_tasks.pop(member.id, None)
-
 
 @bot.event
 async def on_voice_state_update(member, before, after):
-
-    print(
-        f"[VOICE EVENT] {member} | "
-        f"Avant : {before.channel} | "
-        f"Après : {after.channel}"
-    )
 
     if member.bot:
         return
 
     # ==========================================
-    # SYSTEME AFK : MUTE PERSONNEL 10 MINUTES
+    # GESTION DU MINUTEUR AFK
     # ==========================================
 
-    # Si le membre change de vocal ou désactive son mute,
-    # on annule son ancien compte à rebours.
-    if before.channel != after.channel or not after.self_mute:
+    if before.channel != after.channel:
 
         old_task = mute_tasks.pop(member.id, None)
 
         if old_task:
             old_task.cancel()
 
-    # Si le membre est toujours mute personnellement,
-    # on démarre un nouveau compte à rebours.
-    if (
-        after.channel
-        and after.self_mute
-        and after.channel.id != AFK_CHANNEL_ID
-        and member.id not in mute_tasks
-    ):
-        mute_tasks[member.id] = asyncio.create_task(
-            move_to_afk(member)
-        )
-
-        print(f"Compte à rebours AFK lancé pour {member}.")
+        if (
+            after.channel
+            and AFK_CHANNEL_ID is not None
+            and after.channel.id == AFK_CHANNEL_ID
+        ):
+            mute_tasks[member.id] = asyncio.create_task(
+                afk_mute_timer(member, after.channel)
+            )
 
     # ==========================================
-    # CREATION AUTOMATIQUE DES VOCAUX
+    # CRÉATION D'UN VOCAL TEMPORAIRE
     # ==========================================
 
-    # Le membre rejoint le salon de création
     if after.channel and after.channel.id == TEMP_VOICE_CHANNEL_ID:
 
         category = member.guild.get_channel(TEMP_CATEGORY_ID)
 
-        if not isinstance(category, discord.CategoryChannel):
-            print("Erreur : catégorie des vocaux introuvable.")
+        if category is None:
+            print("[VOCAL] Catégorie introuvable.")
             return
-
-        channel = None
 
         try:
             channel = await member.guild.create_voice_channel(
                 name=f"🔊・Vocal de {member.display_name}",
                 category=category,
-                user_limit=0
+                overwrites={
+                    member.guild.default_role: discord.PermissionOverwrite(
+                        view_channel=True,
+                        connect=True
+                    ),
+                    member: discord.PermissionOverwrite(
+                        view_channel=True,
+                        connect=True,
+                        manage_channels=True,
+                        move_members=True
+                    )
+                }
             )
 
             temp_channels[channel.id] = member.id
@@ -930,58 +956,26 @@ async def on_voice_state_update(member, before, after):
             await member.move_to(channel)
 
             embed = discord.Embed(
-                title="千月 // CHIZUKI",
+                title="🔊 Gestion de ton vocal",
                 description=(
-                    f"Bienvenue dans ton vocal personnel, {member.mention} !\n\n"
-                    "Utilise les boutons ci-dessous pour gérer ton salon.\n\n"
-                    "✏️ Renommer\n"
-                    "👥 Modifier la limite\n"
-                    "👢 Expulser un membre\n"
-                    "🔨 Bannir un membre\n"
-                    "🔓 Débannir un membre\n"
-                    "🔒 Verrouiller / déverrouiller"
+                    "Bienvenue dans ton salon personnel !\n\n"
+                    "Tu peux utiliser les boutons ci-dessous "
+                    "pour gérer ton vocal."
                 ),
                 color=COLOR
             )
 
-            embed.set_footer(
-                text="Chizuki • Vocaux temporaires"
-            )
-
             await channel.send(
+                content=member.mention,
                 embed=embed,
                 view=VoicePanel()
             )
 
-            print(f"Vocal créé : {channel.name}")
-
         except discord.Forbidden:
-            print("Chizuki n'a pas les permissions nécessaires.")
-
-            if channel:
-                temp_channels.pop(channel.id, None)
-
-                cursor.execute(
-                    "DELETE FROM temp_voice_channels WHERE channel_id = ?",
-                    (channel.id,)
-                )
-                db.commit()
-
-                await channel.delete()
+            print("[VOCAL] Permissions insuffisantes.")
 
         except discord.HTTPException as error:
-            print(f"Erreur de création du vocal : {error}")
-
-            if channel:
-                temp_channels.pop(channel.id, None)
-
-                cursor.execute(
-                    "DELETE FROM temp_voice_channels WHERE channel_id = ?",
-                    (channel.id,)
-                )
-                db.commit()
-
-                await channel.delete()
+            print(f"[VOCAL] Erreur de création : {error}")
 
     # ==========================================
     # SUPPRESSION DES VOCAUX VIDES
@@ -989,90 +983,116 @@ async def on_voice_state_update(member, before, after):
 
     if before.channel and before.channel.id in temp_channels:
 
-        old_channel = before.channel
+        channel = before.channel
 
-        if len(old_channel.members) == 0:
-
-            temp_channels.pop(old_channel.id, None)
-
-            cursor.execute(
-                "DELETE FROM temp_voice_channels WHERE channel_id = ?",
-                (old_channel.id,)
-            )
-
-            db.commit()
+        if len(channel.members) == 0:
 
             try:
-                await old_channel.delete(
-                    reason="Vocal temporaire vide"
-                )
-
-                print(f"Vocal supprimé : {old_channel.name}")
+                await channel.delete()
 
             except discord.NotFound:
                 pass
 
-            except discord.Forbidden:
-                print("Impossible de supprimer le vocal.")
+            except discord.HTTPException as error:
+                print(f"[VOCAL] Erreur suppression : {error}")
+
+            temp_channels.pop(channel.id, None)
+
+            cursor.execute(
+                "DELETE FROM temp_voice_channels WHERE channel_id = ?",
+                (channel.id,)
+            )
+
+            db.commit()
 
 # ==========================================
-# LANCEMENT
+# SYSTEME AFK
 # ==========================================
 
+async def afk_mute_timer(member, channel):
+
+    try:
+        await asyncio.sleep(AFK_MUTE_DELAY)
+
+        if member.voice and member.voice.channel == channel:
+
+            await member.edit(
+                mute=True,
+                reason="Mise en sourdine automatique AFK"
+            )
+
+            print(f"[AFK] {member} mis en sourdine.")
+
+    except asyncio.CancelledError:
+        pass
+
+    except discord.Forbidden:
+        print("[AFK] Permission de sourdine manquante.")
+
+    except discord.HTTPException as error:
+        print(f"[AFK] Erreur : {error}")
+
+    finally:
+        mute_tasks.pop(member.id, None)
+
+
 # ==========================================
-# ARRIVÉES ET DÉPARTS
+# GESTION DES ARRIVEES ET DEPARTS
 # ==========================================
 
-ARRIVAL_CHANNEL_ID = 1540031920015155240
-DEPARTURE_CHANNEL_ID = 1540032204652941322
+WELCOME_CHANNEL_ID = 1540031920015155240
+GOODBYE_CHANNEL_ID = 1540032204652941322
 
 
 @bot.event
 async def on_member_join(member):
 
-    channel = member.guild.get_channel(ARRIVAL_CHANNEL_ID)
+    channel = member.guild.get_channel(WELCOME_CHANNEL_ID)
 
     if channel is None:
         return
 
     embed = discord.Embed(
-        title="🌸 Bienvenue sur Chizuki !",
+        title="🌸 Bienvenue !",
         description=(
-            f"Bienvenue {member.mention} ! 💗\n\n"
-            "Nous sommes ravis de t'accueillir parmi nous !"
+            f"Bienvenue {member.mention} sur le serveur !\n\n"
+            "Nous sommes ravis de t'accueillir parmi nous."
         ),
         color=COLOR
     )
 
     embed.set_thumbnail(url=member.display_avatar.url)
-    embed.set_footer(
-        text=f"Nous sommes maintenant {member.guild.member_count} membres !"
-    )
+    embed.set_footer(text="千月 // CHIZUKI")
 
-    await channel.send(embed=embed)
+    try:
+        await channel.send(embed=embed)
+    except discord.HTTPException as error:
+        print(f"[WELCOME] Erreur : {error}")
 
 
 @bot.event
 async def on_member_remove(member):
 
-    channel = member.guild.get_channel(DEPARTURE_CHANNEL_ID)
+    channel = member.guild.get_channel(GOODBYE_CHANNEL_ID)
 
     if channel is None:
         return
 
     embed = discord.Embed(
-        title="🍂 Un membre nous quitte...",
+        title="🍂 Départ d'un membre",
         description=(
-            f"**{member.name}** vient de quitter le serveur.\n\n"
-            "Nous espérons te revoir bientôt ! 💗"
+            f"**{member.display_name}** a quitté le serveur."
         ),
         color=COLOR
     )
 
     embed.set_thumbnail(url=member.display_avatar.url)
+    embed.set_footer(text="千月 // CHIZUKI")
 
-    await channel.send(embed=embed)
-
+    try:
+        await channel.send(embed=embed)
+    except discord.HTTPException as error:
+        print(f"[GOODBYE] Erreur : {error}")
 # =====================================================
 # 千月 // CHIZUKI
 # SYSTEME DE SANCTIONS ET DEMANDES
@@ -1372,9 +1392,12 @@ class SanctionReviewView(discord.ui.View):
             )
 
         # Application de la sanction.
+    
         try:
 
             if sanction_type == "warn":
+                # L'avertissement sera enregistré en base
+                # et notifié au membre dans le bloc DM plus bas.
                 pass
 
             elif sanction_type == "timeout":
@@ -1610,6 +1633,12 @@ async def demande_sanction(
     duree_minutes: app_commands.Range[int, 0, 40320] = 0
 ):
 
+    if interaction.guild is None:
+        return await interaction.response.send_message(
+            "Cette commande doit être utilisée sur le serveur.",
+            ephemeral=True
+        )
+
     if not has_staff_access(interaction.user):
         return await interaction.response.send_message(
             "❌ Tu n'as pas accès aux demandes de sanctions.",
@@ -1618,8 +1647,7 @@ async def demande_sanction(
 
     if membre.id == interaction.user.id or membre.bot:
         return await interaction.response.send_message(
-            "❌ Tu ne peux pas demander cette sanction pour toi-même "
-            "ou pour un bot.",
+            "❌ Tu ne peux pas demander cette sanction pour toi-même ou pour un bot.",
             ephemeral=True
         )
 
@@ -1678,7 +1706,7 @@ async def demande_sanction(
 
     embed = discord.Embed(
         title=f"🔨 Demande de sanction · #{request_id}",
-        description="Une demande attend la décision d'un administrateur.",
+        description="Une demande attend la décision d'un membre du staff.",
         color=COLOR
     )
 
@@ -1722,10 +1750,24 @@ async def demande_sanction(
         text=f"Demande #{request_id} • En attente de validation"
     )
 
-    message = await request_channel.send(
-        embed=embed,
-        view=SanctionReviewView()
-    )
+    try:
+        message = await request_channel.send(
+            embed=embed,
+            view=SanctionReviewView()
+        )
+
+    except discord.HTTPException:
+        cursor.execute("""
+            UPDATE sanction_requests
+            SET status = 'failed'
+            WHERE request_id = ?
+        """, (request_id,))
+        db.commit()
+
+        return await interaction.response.send_message(
+            "❌ Impossible d'envoyer la demande dans le salon prévu.",
+            ephemeral=True
+        )
 
     cursor.execute("""
         UPDATE sanction_requests
@@ -1754,6 +1796,12 @@ async def sanctions(
     interaction: discord.Interaction,
     membre: discord.Member
 ):
+
+    if interaction.guild is None:
+        return await interaction.response.send_message(
+            "Cette commande doit être utilisée sur le serveur.",
+            ephemeral=True
+        )
 
     if not has_staff_access(interaction.user):
         return await interaction.response.send_message(
@@ -1785,7 +1833,6 @@ async def sanctions(
     )
 
     if not results:
-
         embed.add_field(
             name="Historique",
             value="Aucune sanction enregistrée.",
@@ -1793,7 +1840,6 @@ async def sanctions(
         )
 
     else:
-
         for (
             sanction_id,
             sanction_type,
@@ -1823,15 +1869,13 @@ async def sanctions(
         ephemeral=True
     )
 
+
 # =====================================================
-# 千月 // CHIZUKI
 # PANNEAU INTERACTIF DES SANCTIONS
 # =====================================================
 
-# Seuls Owner, Prince et les administrateurs Discord
-# peuvent ouvrir le panneau complet.
-
 def has_sanction_panel_access(member):
+
     if member.guild_permissions.administrator:
         return True
 
@@ -1844,6 +1888,12 @@ def has_sanction_panel_access(member):
 # ---------- AFFICHAGE DU DOSSIER ----------
 
 async def show_sanction_file(interaction, member):
+
+    if interaction.guild is None:
+        return await interaction.response.send_message(
+            "Cette action doit être effectuée sur le serveur.",
+            ephemeral=True
+        )
 
     cursor.execute("""
         SELECT sanction_id, sanction_type, duration,
@@ -1873,6 +1923,7 @@ async def show_sanction_file(interaction, member):
             value="Aucune sanction enregistrée.",
             inline=False
         )
+
     else:
         for sanction_id, sanction_type, duration, reason, moderator_id, created_at in results:
             embed.add_field(
@@ -1910,6 +1961,18 @@ class SanctionSearchModal(discord.ui.Modal):
     )
 
     async def on_submit(self, interaction):
+
+        if not has_sanction_panel_access(interaction.user):
+            return await interaction.response.send_message(
+                "❌ Tu n'as pas accès à ce panneau.",
+                ephemeral=True
+            )
+
+        if interaction.guild is None:
+            return await interaction.response.send_message(
+                "Cette action doit être effectuée sur le serveur.",
+                ephemeral=True
+            )
 
         try:
             target_id = int(self.member_id.value.strip())
@@ -1960,11 +2023,18 @@ class SanctionMemberSelect(discord.ui.UserSelect):
                 ephemeral=True
             )
 
+        if interaction.guild is None:
+            return await interaction.response.send_message(
+                "Cette action doit être effectuée sur le serveur.",
+                ephemeral=True
+            )
+
         member = self.values[0]
 
         if not isinstance(member, discord.Member):
             try:
                 member = await interaction.guild.fetch_member(member.id)
+
             except discord.HTTPException:
                 return await interaction.response.send_message(
                     "❌ Impossible de trouver ce membre.",
@@ -1972,10 +2042,11 @@ class SanctionMemberSelect(discord.ui.UserSelect):
                 )
 
         await show_sanction_file(interaction, member)
-        
-# ==================================================
+
+
+# =====================================================
 # PANNEAU PRINCIPAL DES SANCTIONS
-# ==================================================
+# =====================================================
 
 class SanctionPanelView(discord.ui.View):
 
@@ -2001,16 +2072,34 @@ class SanctionPanelView(discord.ui.View):
             SanctionSearchModal()
         )
 
-# ==================================================
+
+# =====================================================
 # BANNIÈRE
-# ==================================================
+# =====================================================
 
-SANCTION_BANNER_URL = "https://raw.githubusercontent.com/zxhanak0/Chizuki/main/sanction.png"
+SANCTION_BANNER_URL = (
+    "https://raw.githubusercontent.com/zxhanak0/Chizuki/main/sanction.png"
+)
 
 
-# ==================================================
+# =====================================================
+# TABLE DES PANNEAUX PERMANENTS
+# =====================================================
+
+cursor.execute("""
+CREATE TABLE IF NOT EXISTS permanent_panels (
+    panel_name TEXT PRIMARY KEY,
+    channel_id INTEGER NOT NULL,
+    message_id INTEGER NOT NULL
+)
+""")
+
+db.commit()
+
+
+# =====================================================
 # COMMANDE /PANEL-SANCTIONS
-# ==================================================
+# =====================================================
 
 @bot.tree.command(
     name="panel-sanctions",
@@ -2021,6 +2110,12 @@ async def panel_sanctions(interaction: discord.Interaction):
     if not has_sanction_panel_access(interaction.user):
         return await interaction.response.send_message(
             "❌ Tu n'as pas accès au panneau de sanctions.",
+            ephemeral=True
+        )
+
+    if interaction.guild is None or interaction.channel is None:
+        return await interaction.response.send_message(
+            "Cette commande doit être utilisée sur le serveur.",
             ephemeral=True
         )
 
@@ -2058,21 +2153,16 @@ async def panel_sanctions(interaction: discord.Interaction):
     )
 
     cursor.execute("""
-        CREATE TABLE IF NOT EXISTS permanent_panels (
-            panel_name TEXT PRIMARY KEY,
-            channel_id INTEGER NOT NULL,
-            message_id INTEGER NOT NULL
-        )
-    """)
-
-    cursor.execute("""
         INSERT OR REPLACE INTO permanent_panels
         (panel_name, channel_id, message_id)
         VALUES (?, ?, ?)
     """, ("sanctions", interaction.channel.id, message.id))
 
-    conn.commit()
-    
+    db.commit()
+
+
+# =====================================================
+# LANCEMENT DU BOT
+# =====================================================
+
 bot.run(TOKEN)
-
-
