@@ -1120,7 +1120,7 @@ SANCTION_CHANNEL_ID = 1572625953505550376
 SANCTION_REQUEST_CHANNEL_ID = 1582158064793030766
 
 OWNER_ROLE_ID = 1524042781377691748
-BOYFRIEND_ROLE_ID = 1529882190509379705
+PRINCE_ROLE_ID = 1529882190509379705
 MODERATOR_ROLE_ID = 1530255238366494832
 
 # Le rôle Chizuki est celui du bot.
@@ -1128,7 +1128,7 @@ MODERATOR_ROLE_ID = 1530255238366494832
 
 STAFF_ROLE_IDS = {
     OWNER_ROLE_ID,
-    BOYFRIEND_ROLE_ID,
+    PRINCE_ROLE_ID,
     MODERATOR_ROLE_ID
 }
 
@@ -1290,9 +1290,16 @@ async def create_sanction_request(guild, requester, member,
     embed.set_footer(text=f"Demande #{request_id} • En attente de validation")
 
     try:
+        # Alerte les rôles Owner et Prince à chaque nouvelle demande.
         message = await request_channel.send(
+            content=f"<@&{OWNER_ROLE_ID}> <@&{PRINCE_ROLE_ID}>",
             embed=embed,
-            view=SanctionReviewView()
+            view=SanctionReviewView(),
+            allowed_mentions=discord.AllowedMentions(
+                roles=True,
+                users=False,
+                everyone=False
+            )
         )
     except discord.HTTPException as error:
         cursor.execute(
