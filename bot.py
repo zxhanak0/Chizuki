@@ -1,10 +1,14 @@
 import discord
+from discord.ext import commands, tasks
 from discord import app_commands
+
 import sqlite3
 import os
 import datetime
 import asyncio
 import re
+import random
+
 from tickets import setup_ticket_system
 
 SUPPORT_BANNER_URL = "https://raw.githubusercontent.com/zxhanak0/Chizuki/main/support.png"
