@@ -1621,20 +1621,21 @@ class SanctionEditModal(discord.ui.Modal):
         embed.add_field(name="Modifiée par", value=interaction.user.mention, inline=True)
         embed.set_footer(text=f"Demande #{self.request_id} • En attente de validation")
 
+       
         # La bannière reste au-dessus de la fiche après modification.
-        # On ne la renvoie pas ici, car elle est déjà au-dessus du message.
-       existing_embeds = request_message.embeds
+        existing_embeds = request_message.embeds
 
-if len(existing_embeds) >= 2:
-    await request_message.edit(
-        embeds=[existing_embeds[0], embed],
-        view=SanctionReviewView()
-    )
-else:
-    await request_message.edit(
-        embed=embed,
-        view=SanctionReviewView()
-    )
+        if len(existing_embeds) >= 2:
+            await request_message.edit(
+                embeds=[existing_embeds[0], embed],
+                view=SanctionReviewView()
+            )
+        else:
+            await request_message.edit(
+                embed=embed,
+                view=SanctionReviewView()
+            )
+
         await interaction.followup.send(
             "✅ Demande modifiée. Elle n'a pas encore été appliquée : clique sur Valider pour l'exécuter.",
             ephemeral=True
