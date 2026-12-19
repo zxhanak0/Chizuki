@@ -1639,7 +1639,36 @@ class SanctionReviewView(discord.ui.View):
     def __init__(self):
         super().__init__(timeout=None)
 
+    # -------------------------------------------------
+    # CONSERVATION DE LA BANNIÈRE
+    # -------------------------------------------------
+
+    async def update_request_message(self, interaction, embed, view=None):
+        """
+        Conserve la première embed (bannière) et remplace
+        uniquement la fiche de demande.
+        """
+        existing_embeds = interaction.message.embeds
+
+        if len(existing_embeds) >= 2:
+            banner_embed = existing_embeds[0]
+
+            await interaction.message.edit(
+                embeds=[banner_embed, embed],
+                view=view
+            )
+        else:
+            await interaction.message.edit(
+                embed=embed,
+                view=view
+            )
+
+    # -------------------------------------------------
+    # RÉCUPÉRATION DE LA DEMANDE
+    # -------------------------------------------------
+
     async def get_pending_request(self, interaction):
+
         if interaction.guild is None:
             await interaction.response.send_message(
                 "Cette action doit être effectuée sur le serveur.",
@@ -1660,6 +1689,7 @@ class SanctionReviewView(discord.ui.View):
             FROM sanction_requests
             WHERE message_id = ? AND guild_id = ?
         """, (interaction.message.id, interaction.guild.id))
+
         request = cursor.fetchone()
 
         if request is None:
@@ -1678,6 +1708,10 @@ class SanctionReviewView(discord.ui.View):
 
         return request
 
+    # -------------------------------------------------
+    # BOUTON : VALIDER
+    # -------------------------------------------------
+
     @discord.ui.button(
         label="Valider",
         emoji="✅",
@@ -1686,6 +1720,10 @@ class SanctionReviewView(discord.ui.View):
     )
     async def accept(self, interaction: discord.Interaction, button):
         await self.process_request(interaction, True)
+
+    # -------------------------------------------------
+    # BOUTON : REFUSER
+    # -------------------------------------------------
 
     @discord.ui.button(
         label="Refuser",
@@ -1696,6 +1734,10 @@ class SanctionReviewView(discord.ui.View):
     async def refuse(self, interaction: discord.Interaction, button):
         await self.process_request(interaction, False)
 
+    # -------------------------------------------------
+    # BOUTON : MODIFIER
+    # -------------------------------------------------
+
     @discord.ui.button(
         label="Modifier",
         emoji="✏️",
@@ -1703,11 +1745,17 @@ class SanctionReviewView(discord.ui.View):
         custom_id="chizuki:sanction_edit"
     )
     async def edit_request(self, interaction: discord.Interaction, button):
+
         request = await self.get_pending_request(interaction)
+
         if request is None:
             return
 
-       request_id, requester_id, member_id, sanction_type, duration, reason, status, created_at = request
+        request_id = request[0]
+        sanction_type = request[3]
+        duration = request[4]
+        reason = request[5]
+
         await interaction.response.send_modal(
             SanctionEditModal(
                 request_id=request_id,
@@ -1719,9 +1767,14 @@ class SanctionReviewView(discord.ui.View):
             )
         )
 
+    # -------------------------------------------------
+    # TRAITEMENT : VALIDATION OU REFUS
+    # -------------------------------------------------
+
     async def process_request(self, interaction, accepted):
 
         request = await self.get_pending_request(interaction)
+
         if request is None:
             return
 
@@ -1738,13 +1791,25 @@ class SanctionReviewView(discord.ui.View):
 
         now = int(datetime.datetime.now().timestamp())
 
-        # Refus : aucune action Discord n'est exécutée.
+        # =================================================
+        # REFUS DE LA DEMANDE
+        # =================================================
+
         if not accepted:
+
             cursor.execute("""
                 UPDATE sanction_requests
-                SET status = 'refused', reviewer_id = ?, processed_at = ?
-                WHERE request_id = ? AND status = 'pending'
-            """, (interaction.user.id, now, request_id))
+                SET status = 'refused',
+                    reviewer_id = ?,
+                    processed_at = ?
+                WHERE request_id = ?
+                AND status = 'pending'
+            """, (
+                interaction.user.id,
+                now,
+                request_id
+            ))
+
             db.commit()
 
             if cursor.rowcount != 1:
@@ -1757,29 +1822,75 @@ class SanctionReviewView(discord.ui.View):
 
             embed = discord.Embed(
                 title=f"❌ Demande de sanction · #{request_id}",
-                description="Cette demande a été refusée. Aucune sanction n'a été appliquée.",
+                description=(
+                    "Cette demande a été refusée.\n"
+                    "Aucune sanction n'a été appliquée."
+                ),
                 color=discord.Color.red()
             )
-            embed.add_field(name="Demandeur", value=f"<@{requester_id}>", inline=True)
-            embed.add_field(name="Administrateur", value=interaction.user.mention, inline=True)
-            embed.add_field(name="Membre concerné", value=f"<@{member_id}>", inline=False)
-            embed.add_field(name="Sanction demandée", value=sanction_name(sanction_type), inline=True)
-            embed.add_field(name="Motif", value=reason, inline=False)
-            embed.set_footer(text=f"Demande #{request_id} • Refusée")
 
-            await send_sanction_log(interaction.guild, embed)
-            await interaction.message.edit(embed=embed, view=None)
+            embed.add_field(
+                name="Demandeur",
+                value=f"<@{requester_id}>",
+                inline=True
+            )
+
+            embed.add_field(
+                name="Administrateur",
+                value=interaction.user.mention,
+                inline=True
+            )
+
+            embed.add_field(
+                name="Membre concerné",
+                value=f"<@{member_id}>",
+                inline=False
+            )
+
+            embed.add_field(
+                name="Sanction demandée",
+                value=sanction_name(sanction_type),
+                inline=True
+            )
+
+            embed.add_field(
+                name="Motif",
+                value=reason,
+                inline=False
+            )
+
+            embed.set_footer(
+                text=f"Demande #{request_id} • Refusée"
+            )
+
+            await send_sanction_log(
+                interaction.guild,
+                embed
+            )
+
+            # Conserve la bannière d'origine.
+            await self.update_request_message(
+                interaction,
+                embed,
+                view=None
+            )
+
             return await interaction.followup.send(
                 "❌ Demande refusée. Aucune sanction n'a été appliquée.",
                 ephemeral=True
             )
 
-        # Verrou atomique : une demande ne peut être validée qu'une seule fois.
+        # =================================================
+        # VERROUILLAGE DE LA DEMANDE
+        # =================================================
+
         cursor.execute("""
             UPDATE sanction_requests
             SET status = 'processing'
-            WHERE request_id = ? AND status = 'pending'
+            WHERE request_id = ?
+            AND status = 'pending'
         """, (request_id,))
+
         db.commit()
 
         if cursor.rowcount != 1:
@@ -1790,67 +1901,149 @@ class SanctionReviewView(discord.ui.View):
 
         await interaction.response.defer(ephemeral=True)
 
+        # =================================================
+        # APPLICATION DE LA SANCTION
+        # =================================================
+
         try:
+
             member = interaction.guild.get_member(member_id)
+
             if member is None:
                 member = await interaction.guild.fetch_member(member_id)
 
             if member.id == interaction.guild.owner_id or member.bot:
-                raise ValueError("Ce membre ne peut pas être sanctionné par ce système.")
+                raise ValueError(
+                    "Ce membre ne peut pas être sanctionné par ce système."
+                )
 
             if sanction_type == "warn":
-                # L'avertissement est enregistré dans l'historique, sans action Discord native.
+
+                # L'avertissement est enregistré dans l'historique.
                 pass
+
             elif sanction_type == "timeout":
+
                 if duration <= 0:
-                    raise ValueError("Durée du timeout invalide.")
+                    raise ValueError(
+                        "Durée du timeout invalide."
+                    )
+
                 await member.timeout(
                     datetime.timedelta(minutes=duration),
                     reason=reason
                 )
+
             elif sanction_type == "kick":
-                await member.kick(reason=reason)
+
+                await member.kick(
+                    reason=reason
+                )
+
             elif sanction_type == "ban":
+
                 await interaction.guild.ban(
                     member,
                     reason=reason,
                     delete_message_seconds=0
                 )
+
             else:
-                raise ValueError("Type de sanction inconnu.")
+                raise ValueError(
+                    "Type de sanction inconnu."
+                )
 
         except Exception as error:
+
             cursor.execute("""
                 UPDATE sanction_requests
-                SET status = 'failed', reviewer_id = ?, processed_at = ?
-                WHERE request_id = ? AND status = 'processing'
-            """, (interaction.user.id, int(datetime.datetime.now().timestamp()), request_id))
+                SET status = 'failed',
+                    reviewer_id = ?,
+                    processed_at = ?
+                WHERE request_id = ?
+                AND status = 'processing'
+            """, (
+                interaction.user.id,
+                int(datetime.datetime.now().timestamp()),
+                request_id
+            ))
+
             db.commit()
-            print(f"[SANCTIONS] Échec de validation #{request_id} : {error}")
+
+            print(
+                f"[SANCTIONS] Échec de validation #{request_id} : {error}"
+            )
 
             failed_embed = discord.Embed(
                 title=f"⚠️ Échec de la sanction · Demande #{request_id}",
-                description="L'administrateur a validé la demande, mais Discord n'a pas permis d'appliquer la sanction. Vérifie les permissions et la hiérarchie des rôles.",
+                description=(
+                    "L'administrateur a validé la demande, mais Discord "
+                    "n'a pas permis d'appliquer la sanction.\n\n"
+                    "Vérifie les permissions du bot et la hiérarchie des rôles."
+                ),
                 color=discord.Color.orange()
             )
-            failed_embed.add_field(name="Membre", value=f"<@{member_id}>", inline=False)
-            failed_embed.add_field(name="Sanction", value=sanction_name(sanction_type), inline=True)
-            failed_embed.add_field(name="Motif", value=reason, inline=False)
-            failed_embed.set_footer(text=f"Demande #{request_id} • Échec")
-            await interaction.message.edit(embed=failed_embed, view=None)
+
+            failed_embed.add_field(
+                name="Membre",
+                value=f"<@{member_id}>",
+                inline=False
+            )
+
+            failed_embed.add_field(
+                name="Sanction",
+                value=sanction_name(sanction_type),
+                inline=True
+            )
+
+            failed_embed.add_field(
+                name="Motif",
+                value=reason,
+                inline=False
+            )
+
+            failed_embed.set_footer(
+                text=f"Demande #{request_id} • Échec"
+            )
+
+            # Conserve la bannière d'origine.
+            await self.update_request_message(
+                interaction,
+                failed_embed,
+                view=None
+            )
+
             return await interaction.followup.send(
-                "❌ Impossible d'appliquer la sanction. La demande est marquée comme échouée.",
+                "❌ Impossible d'appliquer la sanction. "
+                "La demande est marquée comme échouée.",
                 ephemeral=True
             )
 
-        # Enregistrement seulement après application réussie.
+        # =================================================
+        # ENREGISTREMENT DE LA SANCTION
+        # =================================================
+
         now = int(datetime.datetime.now().timestamp())
-        expires_at = now + duration * 60 if sanction_type == "ban" and duration > 0 else 0
+
+        expires_at = (
+            now + duration * 60
+            if sanction_type == "ban" and duration > 0
+            else 0
+        )
+
         cursor.execute("""
             INSERT INTO sanctions (
-                request_id, guild_id, member_id, moderator_id,
-                sanction_type, duration, reason, created_at, expires_at
-            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+                request_id,
+                guild_id,
+                member_id,
+                moderator_id,
+                sanction_type,
+                duration,
+                reason,
+                created_at,
+                expires_at
+            )
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
         """, (
             request_id,
             interaction.guild.id,
@@ -1862,35 +2055,106 @@ class SanctionReviewView(discord.ui.View):
             now,
             expires_at
         ))
+
         sanction_id = cursor.lastrowid
 
         cursor.execute("""
             UPDATE sanction_requests
-            SET status = 'accepted', reviewer_id = ?, processed_at = ?
-            WHERE request_id = ? AND status = 'processing'
-        """, (interaction.user.id, now, request_id))
+            SET status = 'accepted',
+                reviewer_id = ?,
+                processed_at = ?
+            WHERE request_id = ?
+            AND status = 'processing'
+        """, (
+            interaction.user.id,
+            now,
+            request_id
+        ))
+
         db.commit()
 
-        # Notification privée du membre (si ses paramètres l'autorisent).
+        # =================================================
+        # NOTIFICATION PRIVÉE DU MEMBRE
+        # =================================================
+
         try:
+
             dm_embed = discord.Embed(
                 title="千月 // Notification de sanction",
-                description=f"Une sanction a été appliquée sur **{interaction.guild.name}**.",
+                description=(
+                    f"Une sanction a été appliquée sur "
+                    f"**{interaction.guild.name}**."
+                ),
                 color=COLOR
             )
-            dm_embed.add_field(name="Sanction", value=sanction_name(sanction_type), inline=True)
-            dm_embed.add_field(name="Durée", value=format_sanction_duration(sanction_type, duration), inline=True)
-            dm_embed.add_field(name="Motif", value=reason, inline=False)
-            dm_embed.set_footer(text=f"Dossier de sanction #{sanction_id}")
-            await member.send(embed=dm_embed)
-        except discord.HTTPException:
-            print("[SANCTIONS] DM impossible pour ce membre.")
 
-        # Carte finale au format dossier : statut, demandeur, membre et avatar à droite.
-        cursor.execute("SELECT COUNT(*) FROM sanctions WHERE member_id = ? AND guild_id = ?", (member_id, interaction.guild.id))
+            dm_embed.add_field(
+                name="Sanction",
+                value=sanction_name(sanction_type),
+                inline=True
+            )
+
+            dm_embed.add_field(
+                name="Durée",
+                value=format_sanction_duration(
+                    sanction_type,
+                    duration
+                ),
+                inline=True
+            )
+
+            dm_embed.add_field(
+                name="Motif",
+                value=reason,
+                inline=False
+            )
+
+            dm_embed.set_footer(
+                text=f"Dossier de sanction #{sanction_id}"
+            )
+
+            await member.send(
+                embed=dm_embed
+            )
+
+        except discord.HTTPException:
+            print(
+                "[SANCTIONS] DM impossible pour ce membre."
+            )
+
+        # =================================================
+        # STATISTIQUES DU MEMBRE
+        # =================================================
+
+        cursor.execute("""
+            SELECT COUNT(*)
+            FROM sanctions
+            WHERE member_id = ?
+            AND guild_id = ?
+        """, (
+            member_id,
+            interaction.guild.id
+        ))
+
         total_sanctions = cursor.fetchone()[0]
-        cursor.execute("SELECT COUNT(*) FROM sanctions WHERE member_id = ? AND guild_id = ? AND sanction_type = 'warn' AND active = 1", (member_id, interaction.guild.id))
+
+        cursor.execute("""
+            SELECT COUNT(*)
+            FROM sanctions
+            WHERE member_id = ?
+            AND guild_id = ?
+            AND sanction_type = 'warn'
+            AND active = 1
+        """, (
+            member_id,
+            interaction.guild.id
+        ))
+
         active_warns = cursor.fetchone()[0]
+
+        # =================================================
+        # FICHE FINALE DE SANCTION
+        # =================================================
 
         log_embed = discord.Embed(
             title=f"🔨 Demande de sanction · `#{request_id}`",
@@ -1898,32 +2162,159 @@ class SanctionReviewView(discord.ui.View):
                 "✅ **Acceptée**\n\n"
                 f"👤 **Demandeur :** <@{requester_id}>\n"
                 f"🧑 **Membre :** <@{member_id}> (`{member_id}`)\n"
-                f"📚 **Dossier :** {total_sanctions} sanction(s) · {active_warns} avertissement(s) actif(s)"
+                f"📚 **Dossier :** {total_sanctions} sanction(s) · "
+                f"{active_warns} avertissement(s) actif(s)"
             ),
             color=COLOR
         )
-        log_embed.set_thumbnail(url=member.display_avatar.url)
+
+        log_embed.set_thumbnail(
+            url=member.display_avatar.url
+        )
+
         log_embed.add_field(
             name="🔨 Sanction demandée",
-            value=f"{sanction_name(sanction_type)} · **{format_sanction_duration(sanction_type, duration)}**",
+            value=(
+                f"{sanction_name(sanction_type)} · "
+                f"**{format_sanction_duration(sanction_type, duration)}**"
+            ),
             inline=False
         )
-        log_embed.add_field(name="📝 Raison", value=reason, inline=False)
-        log_embed.add_field(name="🕒 Demandée le", value=f"<t:{created_at}:F>", inline=False)
+
+        log_embed.add_field(
+            name="📝 Raison",
+            value=reason,
+            inline=False
+        )
+
+        log_embed.add_field(
+            name="🕒 Demandée le",
+            value=f"<t:{created_at}:F>",
+            inline=False
+        )
+
         log_embed.add_field(
             name="✅ Acceptée par",
-            value=f"{interaction.user.mention} le <t:{now}:F> → sanction `#{sanction_id}`",
+            value=(
+                f"{interaction.user.mention} le <t:{now}:F> "
+                f"→ sanction `#{sanction_id}`"
+            ),
             inline=False
         )
-        log_embed.set_footer(text="Demande traitée une seule fois · Journalisée")
 
-        await send_sanction_log(interaction.guild, log_embed)
-        await interaction.message.edit(embed=log_embed, view=None)
+        log_embed.set_footer(
+            text="Demande traitée une seule fois · Journalisée"
+        )
+
+        await send_sanction_log(
+            interaction.guild,
+            log_embed
+        )
+
+        # Conserve la bannière d'origine.
+        await self.update_request_message(
+            interaction,
+            log_embed,
+            view=None
+        )
+
         await interaction.followup.send(
             f"✅ Sanction appliquée. Dossier #{sanction_id}.",
             ephemeral=True
         )
 
+
+# =====================================================
+# COMMANDE : DEMANDE DE SANCTION
+# =====================================================
+
+@bot.tree.command(
+    name="demande-sanction",
+    description="Créer une demande de sanction pour un membre"
+)
+@app_commands.choices(sanction=[
+    app_commands.Choice(
+        name="Avertissement",
+        value="warn"
+    ),
+    app_commands.Choice(
+        name="Mute / Timeout",
+        value="timeout"
+    ),
+    app_commands.Choice(
+        name="Expulsion",
+        value="kick"
+    ),
+    app_commands.Choice(
+        name="Bannissement",
+        value="ban"
+    )
+])
+async def demande_sanction(
+    interaction: discord.Interaction,
+    membre: discord.Member,
+    sanction: app_commands.Choice[str],
+    raison: str,
+    duree_minutes: app_commands.Range[int, 0, 40320] = 0
+):
+
+    if interaction.guild is None:
+        return await interaction.response.send_message(
+            "Cette commande doit être utilisée sur le serveur.",
+            ephemeral=True
+        )
+
+    if not has_staff_access(interaction.user):
+        return await interaction.response.send_message(
+            "❌ Tu n'as pas accès aux demandes de sanctions.",
+            ephemeral=True
+        )
+
+    if membre.id == interaction.user.id or membre.bot:
+        return await interaction.response.send_message(
+            "❌ Tu ne peux pas demander cette sanction pour toi-même "
+            "ou pour un bot.",
+            ephemeral=True
+        )
+
+    if not raison.strip() or len(raison) > 400:
+        return await interaction.response.send_message(
+            "Le motif doit contenir entre 1 et 400 caractères.",
+            ephemeral=True
+        )
+
+    sanction_type = sanction.value
+
+    if sanction_type == "timeout" and duree_minutes <= 0:
+        return await interaction.response.send_message(
+            "Un timeout doit avoir une durée supérieure à zéro.",
+            ephemeral=True
+        )
+
+    if sanction_type != "timeout":
+        duree_minutes = 0
+
+    request_id, error = await create_sanction_request(
+        interaction.guild,
+        interaction.user,
+        membre,
+        sanction_type,
+        duree_minutes,
+        raison
+    )
+
+    if error:
+        return await interaction.response.send_message(
+            f"❌ {error}",
+            ephemeral=True
+        )
+
+    await interaction.response.send_message(
+        f"✅ Ta demande **#{request_id}** a été envoyée "
+        "dans le salon des demandes. "
+        "Aucune sanction ne sera appliquée avant validation administrative.",
+        ephemeral=True
+    )
 # =====================================================
 # COMMANDE : DEMANDE DE SANCTION
 # =====================================================
