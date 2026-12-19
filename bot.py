@@ -1286,60 +1286,132 @@ async def send_sanction_log(guild, embed):
         print(f"[SANCTIONS] Erreur de journalisation : {error}")
 
 
+
 # =====================================================
 # CREATION CENTRALISEE D'UNE DEMANDE
 # =====================================================
 
-async def create_sanction_request(guild, requester, member,
-                                  sanction_type, duration, reason):
-    """Crée une demande en attente. N'applique jamais la sanction ici."""
+async def create_sanction_request(
+    guild,
+    requester,
+    member,
+    sanction_type,
+    duration,
+    reason
+):
+    """Crée une demande en attente sans appliquer la sanction."""
 
     request_channel = guild.get_channel(SANCTION_REQUEST_CHANNEL_ID)
+
     if not isinstance(request_channel, discord.TextChannel):
         return None, "Salon des demandes introuvable."
 
     now = int(datetime.datetime.now().timestamp())
+
+    # Enregistrement dans la base de données.
     cursor.execute("""
         INSERT INTO sanction_requests (
-            guild_id, requester_id, member_id, sanction_type,
-            duration, reason, created_at
-        ) VALUES (?, ?, ?, ?, ?, ?, ?)
+            guild_id,
+            requester_id,
+            member_id,
+            sanction_type,
+            duration,
+            reason,
+            created_at
+        )
+        VALUES (?, ?, ?, ?, ?, ?, ?)
     """, (
-        guild.id, requester.id, member.id, sanction_type,
-        duration, reason.strip(), now
+        guild.id,
+        requester.id,
+        member.id,
+        sanction_type,
+        duration,
+        reason.strip(),
+        now
     ))
+
     request_id = cursor.lastrowid
     db.commit()
+
+    # -------------------------------------------------
+    # EMBED PRINCIPAL
+    # -------------------------------------------------
 
     embed = discord.Embed(
         title=f"🔨 Demande de sanction · #{request_id}",
         description=(
-            "Une demande attend la décision d'un administrateur. "
+            "Une demande attend la décision d'un administrateur.\n"
             "Aucune sanction ne sera appliquée avant validation."
         ),
         color=COLOR
     )
-    embed.add_field(name="Demandeur", value=requester.mention, inline=True)
-    embed.add_field(name="Membre", value=f"{member.mention} (`{member.id}`)", inline=True)
+
+    embed.add_field(
+        name="Demandeur",
+        value=requester.mention,
+        inline=True
+    )
+
+    embed.add_field(
+        name="Membre",
+        value=f"{member.mention} (`{member.id}`)",
+        inline=True
+    )
+
     embed.set_thumbnail(url=member.display_avatar.url)
-    embed.add_field(name="Sanction demandée", value=sanction_name(sanction_type), inline=True)
-    embed.add_field(name="Durée", value=format_sanction_duration(sanction_type, duration), inline=True)
-    embed.add_field(name="Raison", value=reason.strip(), inline=False)
-    embed.add_field(name="Demandée le", value=f"<t:{now}:F>", inline=False)
-    embed.set_footer(text=f"Demande #{request_id} • En attente de validation")
+
+    embed.add_field(
+        name="Sanction demandée",
+        value=sanction_name(sanction_type),
+        inline=True
+    )
+
+    embed.add_field(
+        name="Durée",
+        value=format_sanction_duration(sanction_type, duration),
+        inline=True
+    )
+
+    embed.add_field(
+        name="Raison",
+        value=reason.strip(),
+        inline=False
+    )
+
+    embed.add_field(
+        name="Demandée le",
+        value=f"<t:{now}:F>",
+        inline=False
+    )
+
+    embed.set_footer(
+        text=f"Demande #{request_id} • En attente de validation"
+    )
+
+    # -------------------------------------------------
+    # EMBED DE LA BANNIÈRE
+    # -------------------------------------------------
+
+    banner_embed = discord.Embed(
+        color=COLOR
+    )
+
+    banner_embed.set_image(
+        url=SANCTION_BANNER_URL
+    )
+
+    # -------------------------------------------------
+    # ENVOI DU MESSAGE UNIQUE
+    # -------------------------------------------------
 
     try:
-        # La bannière est envoyée juste au-dessus de la fiche pour qu'elle
-        # apparaisse réellement en haut dans Discord (une image d'embed
-        # classique serait affichée sous les champs).
-        banner_embed = discord.Embed()
-        banner_embed.set_image(url=SANCTION_BANNER_URL)
-        await request_channel.send(embed=banner_embed)
 
-        # Alerte les rôles Owner et Prince à chaque nouvelle demande.
         message = await request_channel.send(
             content=f"<@&{OWNER_ROLE_ID}> <@&{PRINCE_ROLE_ID}>",
-            embed=embed,
+            embeds=[
+                banner_embed,
+                embed
+            ],
             view=SanctionReviewView(),
             allowed_mentions=discord.AllowedMentions(
                 roles=True,
@@ -1347,22 +1419,40 @@ async def create_sanction_request(guild, requester, member,
                 everyone=False
             )
         )
+
     except discord.HTTPException as error:
-        cursor.execute(
-            "UPDATE sanction_requests SET status = 'failed' WHERE request_id = ?",
-            (request_id,)
-        )
+
+        cursor.execute("""
+            UPDATE sanction_requests
+            SET status = 'failed'
+            WHERE request_id = ?
+        """, (request_id,))
+
         db.commit()
-        print(f"[SANCTIONS] Impossible de publier la demande : {error}")
+
+        print(
+            f"[SANCTIONS] Impossible de publier "
+            f"la demande #{request_id} : {error}"
+        )
+
         return None, "Impossible d'envoyer la demande dans le salon prévu."
 
-    cursor.execute(
-        "UPDATE sanction_requests SET message_id = ? WHERE request_id = ?",
-        (message.id, request_id)
-    )
-    db.commit()
-    return request_id, None
+    # -------------------------------------------------
+    # SAUVEGARDE DE L'ID DU MESSAGE
+    # -------------------------------------------------
 
+    cursor.execute("""
+        UPDATE sanction_requests
+        SET message_id = ?
+        WHERE request_id = ?
+    """, (
+        message.id,
+        request_id
+    ))
+
+    db.commit()
+
+    return request_id, None
 
 # =====================================================
 # MODIFICATION D'UNE DEMANDE EN ATTENTE
@@ -1617,7 +1707,7 @@ class SanctionReviewView(discord.ui.View):
         if request is None:
             return
 
-        request_id, requester_id, member_id, sanction_type, duration, reason, status = request
+       request_id, requester_id, member_id, sanction_type, duration, reason, status, created_at = request
         await interaction.response.send_modal(
             SanctionEditModal(
                 request_id=request_id,
