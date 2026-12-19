@@ -3028,5 +3028,116 @@ setup_ticket_system(
     STAFF_ROLE_IDS,
     COLOR
 )
+# =====================================================
+# INSTALLATION AUTOMATIQUE DE LA STRUCTURE DU SERVEUR
+# =====================================================
 
+@bot.tree.command(
+    name="installer-structure",
+    description="Installer automatiquement les catégories et salons du serveur"
+)
+@app_commands.checks.has_permissions(manage_guild=True)
+async def installer_structure(interaction: discord.Interaction):
+
+    guild = interaction.guild
+
+    if guild is None:
+        await interaction.response.send_message(
+            "Cette commande doit être utilisée sur un serveur.",
+            ephemeral=True
+        )
+        return
+
+    await interaction.response.defer(ephemeral=True)
+
+    structure = {
+        "📌 INFORMATIONS": [
+            "📢・annonces",
+            "📋・présentation",
+            "🔗・invitation"
+        ],
+
+        "💬 COMMUNAUTÉ": [
+            "💬・discussion",
+            "🤖・commandes",
+            "⭐・avis"
+        ],
+
+        "🛠️ SUPPORT": [
+            "🎫・tickets",
+            "📨・demandes",
+            "📜・règlement"
+        ],
+
+        "🔒 ADMINISTRATION": [
+            "📊・statistiques",
+            "📝・logs",
+            "⚙️・configuration"
+        ]
+    }
+
+    categories_creees = 0
+    salons_crees = 0
+
+    for category_name, channels in structure.items():
+
+        category = discord.utils.get(
+            guild.categories,
+            name=category_name
+        )
+
+        if category is None:
+            category = await guild.create_category(
+                name=category_name
+            )
+            categories_creees += 1
+
+        for channel_name in channels:
+
+            existing = discord.utils.get(
+                category.text_channels,
+                name=channel_name
+            )
+
+            if existing is None:
+                await guild.create_text_channel(
+                    name=channel_name,
+                    category=category
+                )
+                salons_crees += 1
+
+    embed = discord.Embed(
+        title="千月 // Chizuki",
+        description=(
+            "La structure du serveur a été installée !\n\n"
+            f"📁 Catégories créées : **{categories_creees}**\n"
+            f"📝 Salons créés : **{salons_crees}**"
+        ),
+        color=discord.Color.from_rgb(220, 40, 65)
+    )
+
+    await interaction.followup.send(
+        embed=embed,
+        ephemeral=True
+    )
+
+
+@installer_structure.error
+async def installer_structure_error(
+    interaction: discord.Interaction,
+    error
+):
+    if isinstance(error, app_commands.MissingPermissions):
+        message = "Tu dois avoir la permission **Gérer le serveur**."
+    else:
+        message = "Une erreur est survenue pendant l'installation."
+
+    if interaction.response.is_done():
+        await interaction.followup.send(message, ephemeral=True)
+    else:
+        await interaction.response.send_message(
+            message,
+            ephemeral=True
+        )
+        
 bot.run(TOKEN)
