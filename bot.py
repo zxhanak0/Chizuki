@@ -1,6 +1,7 @@
 import discord
 from discord import app_commands
 import sqlite3
+import os
 import datetime
 import asyncio
 import re
