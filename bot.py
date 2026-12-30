@@ -161,6 +161,7 @@ def get_guild_config(guild_id):
     keys = [item[1] for item in cursor.execute("PRAGMA table_info(guild_config)").fetchall()]
     return dict(zip(keys, row))
 
+
 def save_guild_config(guild_id, **values):
     allowed = {
         "temp_voice_channel_id", "temp_category_id", "afk_channel_id",
@@ -168,43 +169,85 @@ def save_guild_config(guild_id, **values):
         "sanction_channel_id", "sanction_request_channel_id",
         "staff_role_ids", "reviewer_role_ids", "level_roles"
     }
-    values = {key: value for key, value in values.items() if key in allowed}
+
+    values = {
+        key: value
+        for key, value in values.items()
+        if key in allowed
+    }
+
     current = get_guild_config(guild_id)
+
+    defaults = {
+        "staff_role_ids": "",
+        "reviewer_role_ids": "",
+        "level_roles": ""
+    }
+
+    for key, default in defaults.items():
+        if current.get(key) is None:
+            current[key] = default
+
     current.update(values)
+
     columns = ["guild_id"] + sorted(allowed)
-    payload = [guild_id] + [current.get(key) for key in sorted(allowed)]
+
+    payload = [guild_id] + [
+        current.get(key, defaults.get(key))
+        for key in sorted(allowed)
+    ]
+
     cursor.execute(
         f"INSERT INTO guild_config ({', '.join(columns)}, updated_at) "
         f"VALUES ({', '.join('?' for _ in columns)}, ?) "
         "ON CONFLICT(guild_id) DO UPDATE SET " +
-        ", ".join(f"{key} = excluded.{key}" for key in sorted(allowed)) +
+        ", ".join(
+            f"{key} = excluded.{key}"
+            for key in sorted(allowed)
+        ) +
         ", updated_at = excluded.updated_at",
-        payload + [int(datetime.datetime.now(datetime.timezone.utc).timestamp())]
+        payload + [
+            int(datetime.datetime.now(datetime.timezone.utc).timestamp())
+        ]
     )
+
     db.commit()
 
+
 def _parse_ids(raw):
-    return {int(value) for value in (raw or "").split(",") if value.strip().isdigit()}
+    return {
+        int(value)
+        for value in (raw or "").split(",")
+        if value.strip().isdigit()
+    }
+
 
 def get_configured_roles(guild_id, key):
     return _parse_ids(get_guild_config(guild_id).get(key))
 
+
 def get_level_roles(guild_id):
     result = {}
     raw = get_guild_config(guild_id).get("level_roles") or ""
+
     for item in raw.split(","):
         if ":" in item:
             level, role_id = item.split(":", 1)
+
             if level.isdigit() and role_id.isdigit():
                 result[int(level)] = int(role_id)
+
     return result
+
 
 def get_profile(guild_id, user_id):
     cursor.execute(
         "SELECT xp, level, messages FROM profiles WHERE guild_id = ? AND user_id = ?",
         (guild_id, user_id)
     )
+
     result = cursor.fetchone()
+
     if result is None:
         cursor.execute(
             "INSERT INTO profiles (guild_id, user_id) VALUES (?, ?)",
@@ -212,13 +255,14 @@ def get_profile(guild_id, user_id):
         )
         db.commit()
         return 0, 1, 0
+
     return result
+
 
 temp_channels = {}
 mute_tasks = {}
 persistent_view_registered = False
 AFK_MUTE_DELAY = 600
-
 
 # ==========================================
 # CONFIGURATION DU BOT
