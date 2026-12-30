@@ -528,22 +528,17 @@ def setup_ticket_system(bot, db, cursor, staff_role_ids=None, color=discord.Colo
             except discord.Forbidden:
                 pass
 
-    class TicketRoleConfigView(discord.ui.View):
-        def __init__(self, guild_id):
-            super().__init__(timeout=300)
+    class TicketRoleSelect(discord.ui.RoleSelect):
+        def __init__(self, guild_id: int):
+            super().__init__(
+                placeholder="Choisir les rôles autorisés à gérer les tickets",
+                min_values=0,
+                max_values=25,
+                custom_id="chizuki:tickets:config:roles"
+            )
             self.guild_id = guild_id
 
-        @discord.ui.role_select(
-            placeholder="Choisir les rôles autorisés à gérer les tickets",
-            min_values=0,
-            max_values=25,
-            custom_id="chizuki:tickets:config:roles"
-        )
-        async def select_roles(
-            self,
-            interaction: discord.Interaction,
-            select: discord.ui.RoleSelect
-        ):
+        async def callback(self, interaction: discord.Interaction):
             if interaction.guild_id != self.guild_id:
                 return await interaction.response.send_message(
                     "Cette configuration appartient à un autre serveur.",
@@ -557,13 +552,16 @@ def setup_ticket_system(bot, db, cursor, staff_role_ids=None, color=discord.Colo
                 )
 
             role_ids = {
-                role.id for role in select.values
+                role.id for role in self.values
                 if role != interaction.guild.default_role and not role.managed
             }
+
             save_staff_role_ids(self.guild_id, role_ids)
 
             if role_ids:
-                mentions = ", ".join(f"<@&{role_id}>" for role_id in sorted(role_ids))
+                mentions = ", ".join(
+                    f"<@&{role_id}>" for role_id in sorted(role_ids)
+                )
                 description = f"Rôles autorisés à gérer les tickets : {mentions}"
             else:
                 description = (
@@ -572,9 +570,18 @@ def setup_ticket_system(bot, db, cursor, staff_role_ids=None, color=discord.Colo
                 )
 
             await interaction.response.edit_message(
-                embed=make_embed("⚙️ Configuration des tickets enregistrée", description),
-                view=self
+                embed=make_embed(
+                    "⚙️ Configuration des tickets enregistrée",
+                    description
+                ),
+                view=self.view
             )
+
+    class TicketRoleConfigView(discord.ui.View):
+        def __init__(self, guild_id):
+            super().__init__(timeout=300)
+            self.guild_id = guild_id
+            self.add_item(TicketRoleSelect(guild_id))
 
     # Les vues persistantes sont enregistrées au démarrage.
     bot.add_view(TicketPanel())
