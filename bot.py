@@ -162,6 +162,7 @@ def get_guild_config(guild_id):
     return dict(zip(keys, row))
 
 
+
 def save_guild_config(guild_id, **values):
     allowed = {
         "temp_voice_channel_id", "temp_category_id", "afk_channel_id",
@@ -176,39 +177,69 @@ def save_guild_config(guild_id, **values):
         if key in allowed
     }
 
+    # Récupération de la configuration existante
     current = get_guild_config(guild_id)
 
+    # Valeurs par défaut pour toutes les colonnes
     defaults = {
+        "temp_voice_channel_id": None,
+        "temp_category_id": None,
+        "afk_channel_id": None,
+        "level_channel_id": None,
+        "arrival_channel_id": None,
+        "departure_channel_id": None,
+        "sanction_channel_id": None,
+        "sanction_request_channel_id": None,
         "staff_role_ids": "",
         "reviewer_role_ids": "",
         "level_roles": ""
     }
 
-    for key, default in defaults.items():
-        if current.get(key) is None:
-            current[key] = default
+    # Fusion des valeurs existantes et des valeurs par défaut
+    config = defaults.copy()
 
-    current.update(values)
+    for key in defaults:
+        if current.get(key) is not None:
+            config[key] = current[key]
 
-    columns = ["guild_id"] + sorted(allowed)
+    # Application des modifications demandées
+    config.update(values)
 
-    payload = [guild_id] + [
-        current.get(key, defaults.get(key))
-        for key in sorted(allowed)
+    # Vérification des colonnes réellement présentes dans SQLite
+    cursor.execute("PRAGMA table_info(guild_config)")
+    table_columns = {
+        row[1]: row
+        for row in cursor.fetchall()
+    }
+
+    columns = [
+        key for key in defaults
+        if key in table_columns
     ]
 
+    # Construction de l'insertion
+    insert_columns = ["guild_id"] + columns + ["updated_at"]
+
+    payload = (
+        [guild_id]
+        + [config[key] for key in columns]
+        + [int(datetime.datetime.now(datetime.timezone.utc).timestamp())]
+    )
+
+    update_sql = ", ".join(
+        f"{key} = excluded.{key}"
+        for key in columns
+    )
+
     cursor.execute(
-        f"INSERT INTO guild_config ({', '.join(columns)}, updated_at) "
-        f"VALUES ({', '.join('?' for _ in columns)}, ?) "
-        "ON CONFLICT(guild_id) DO UPDATE SET " +
-        ", ".join(
-            f"{key} = excluded.{key}"
-            for key in sorted(allowed)
-        ) +
-        ", updated_at = excluded.updated_at",
-        payload + [
-            int(datetime.datetime.now(datetime.timezone.utc).timestamp())
-        ]
+        f"""
+        INSERT INTO guild_config ({", ".join(insert_columns)})
+        VALUES ({", ".join("?" for _ in insert_columns)})
+        ON CONFLICT(guild_id) DO UPDATE SET
+        {update_sql},
+        updated_at = excluded.updated_at
+        """,
+        payload
     )
 
     db.commit()
