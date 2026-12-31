@@ -271,21 +271,32 @@ def setup_recruitment_system(bot, db, cursor, get_guild_config, color=discord.Co
         def __init__(self):
             super().__init__(timeout=None)
 
-        @discord.ui.button(label="Modérateur", emoji="🛡️", style=discord.ButtonStyle.primary, custom_id="chizuki:recruit:apply:moderateur")
+        @discord.ui.button(label="Modérateur", emoji="🛡️", style=discord.ButtonStyle.primary, row=0, custom_id="chizuki:recruit:apply:moderateur")
         async def moderator(self, interaction, button):
             await interaction.response.send_modal(ApplicationModal("moderateur"))
 
-        @discord.ui.button(label="Helper", emoji="💬", style=discord.ButtonStyle.primary, custom_id="chizuki:recruit:apply:helper")
+        @discord.ui.button(label="Helper", emoji="💬", style=discord.ButtonStyle.primary, row=0, custom_id="chizuki:recruit:apply:helper")
         async def helper(self, interaction, button):
             await interaction.response.send_modal(ApplicationModal("helper"))
 
-        @discord.ui.button(label="Animateur", emoji="🎁", style=discord.ButtonStyle.primary, custom_id="chizuki:recruit:apply:animateur")
+        @discord.ui.button(label="Animateur", emoji="🎁", style=discord.ButtonStyle.primary, row=0, custom_id="chizuki:recruit:apply:animateur")
         async def animator(self, interaction, button):
             await interaction.response.send_modal(ApplicationModal("animateur"))
 
-        @discord.ui.button(label="Content Creator", emoji="⭐", style=discord.ButtonStyle.primary, custom_id="chizuki:recruit:apply:creator")
+        @discord.ui.button(label="Content Creator", emoji="⭐", style=discord.ButtonStyle.primary, row=0, custom_id="chizuki:recruit:apply:creator")
         async def creator(self, interaction, button):
             await interaction.response.send_modal(ApplicationModal("creator"))
+
+        @discord.ui.button(label="Gérer les recrutements", emoji="⚙️", style=discord.ButtonStyle.secondary, row=1, custom_id="chizuki:recruit:manage")
+        async def manage(self, interaction, button):
+            if not is_senior(interaction.user):
+                return await interaction.response.send_message(
+                    "Ce bouton est réservé aux Owner et Co-Owner configurés.", ephemeral=True
+                )
+            await interaction.response.send_message(
+                "Choisis le poste dont tu veux configurer le responsable et le rôle attribué après acceptation.",
+                view=RecruitmentConfigView(), ephemeral=True
+            )
 
     class RecruitmentTicketView(discord.ui.View):
         def __init__(self):
@@ -383,15 +394,35 @@ def setup_recruitment_system(bot, db, cursor, get_guild_config, color=discord.Co
         if not is_senior(interaction.user):
             return await interaction.response.send_message("Commande réservée aux Owner et Co-Owner configurés.", ephemeral=True)
         embed = discord.Embed(
-            title="千月 // CHIZUKI • Recrutements",
-            description="Choisis le poste qui t'intéresse pour déposer ta candidature. Chaque poste possède son propre questionnaire et son responsable.",
+            title="🛡️ Candidatures staff",
+            description="Rejoins l'équipe du serveur !\nDépose ta candidature en sélectionnant le poste qui t'intéresse ci-dessous.",
             color=color
         )
+        embed.add_field(
+            name="Conditions",
+            value=(
+                "🔸 Avoir **15 ans minimum**\n"
+                "🔸 Être sur le serveur depuis au moins **30 jours**\n"
+                "🔸 Être au minimum **niveau 10**\n"
+                "🔸 Être actif à l'écrit et en vocal\n"
+                "🔸 Avoir un micro fonctionnel"
+            ),
+            inline=False
+        )
+
+        post_lines = []
         for key, (emoji, label) in POSTS.items():
             manager_id, staff_id, _ = get_post_config(interaction.guild.id, key)
-            state = "🟢 Ouvert" if manager_id and staff_id else "⚙️ En configuration"
-            embed.add_field(name=f"{emoji} {label}", value=state, inline=True)
-        embed.set_image(url=RECRUITMENT_BANNER_URL)
+            state = "🟢 Ouvert" if manager_id and staff_id else "⚙️ Configuration requise"
+            post_lines.append(f"{emoji} **{label}** · {state}")
+
+        embed.add_field(name="Postes", value="\n".join(post_lines), inline=False)
+        embed.set_footer(text="千月 // CHIZUKI • Recrutement")
+
+        # Envoyer la bannière séparément pour qu'elle apparaisse au-dessus du panneau.
+        banner = discord.Embed()
+        banner.set_image(url=RECRUITMENT_BANNER_URL)
+        await salon.send(embed=banner)
         await salon.send(embed=embed, view=RecruitmentPanel())
         await interaction.response.send_message(f"Panneau de recrutement publié dans {salon.mention}.", ephemeral=True)
 
